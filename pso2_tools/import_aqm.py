@@ -168,9 +168,13 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
         summary = ImportSummary()
 
         for path in paths:
+            from . import accessory_fig
+
+            is_fig = path.name.lower().endswith(accessory_fig.SUFFIX)
             try:
-                motion = aqm.read_aqm(path)
-            except (OSError, aqm.AqmError) as ex:
+                motion = (accessory_fig.load_action(context, armature, path, summary)
+                          if is_fig else aqm.read_aqm(path))
+            except (OSError, ValueError, aqm.AqmError) as ex:
                 self.report({"ERROR"}, f"{path.name}: {ex}")
                 return {"CANCELLED"}
 
@@ -197,17 +201,18 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
                 )
                 return {"CANCELLED"}
 
-            if self.disconnect_bones and not self.ignore_translation_keys:
+            if not is_fig and self.disconnect_bones and not self.ignore_translation_keys:
                 _disconnect_animated_bones(context, armature, motion, summary)
 
-            apply_motion(
-                armature,
-                motion,
-                name=path.stem,
-                summary=summary,
-                ignore_translation_keys=self.ignore_translation_keys,
-                ignore_scale_keys=self.ignore_scale_keys,
-            )
+            if not is_fig:
+                apply_motion(
+                    armature,
+                    motion,
+                    name=path.stem,
+                    summary=summary,
+                    ignore_translation_keys=self.ignore_translation_keys,
+                    ignore_scale_keys=self.ignore_scale_keys,
+                )
 
             if self.set_frame_range:
                 # MOHeader.end_frame is sometimes wrong (some mod tools
@@ -698,6 +703,7 @@ def _apply_bone_motion(
     ignore_translation: bool,
     correction: Matrix,
     ignore_scale: bool = False,
+    key_unit_scale: bool = False,
 ):
     """Convert a node's local-space keys to pose-space keyframes.
 
@@ -740,7 +746,7 @@ def _apply_bone_motion(
     correction3_inv = correction3.inverted()
     parent_correction3_inv = parent_correction.to_3x3().inverted()
 
-    prefix = f'pose.bones["{pose_bone.name}"]'
+    prefix = pose_bone.path_from_id()
     group = pose_bone.name
 
     if not ignore_translation and (key_set := node.get_key_set(aqm.KEY_TYPE_POSITION)):
@@ -791,7 +797,7 @@ def _apply_bone_motion(
             for key in key_set.vec4_keys
         ]
 
-        if any((value - Vector((1, 1, 1))).length > 1e-4 for value in values):
+        if key_unit_scale or any((value - Vector((1, 1, 1))).length > 1e-4 for value in values):
             _add_fcurves(
                 channelbag, f"{prefix}.scale", group, key_set.frames(), values, 3
             )

@@ -139,9 +139,7 @@ class Group:
 # Order here is the panel order. c_breast is intentionally absent: it
 # barely deforms anything in practice, so it only added clutter.
 # Panel order, and the order these are written out. Top of the body to the
-# bottom, so a slider is where the part it moves is - the arrangement Tae
-# asked for after working with the first version, where the leg groups sat
-# in the order they happened to be added.
+# bottom, so the controls follow the parts they move.
 GROUPS = [
     Group("breast", "Breast", "l_breast", "r_breast", {"l_breast": 41, "r_breast": 43}),
     Group(

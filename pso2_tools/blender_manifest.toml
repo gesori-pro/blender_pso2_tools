@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "pso2_tools"
-version = "2.8.0"
+version = "2.10.1"
 name = "PSO2 Tools"
 tagline = "PSO2 file format support"
 maintainer = "dummycount"
@@ -8,28 +8,32 @@ type = "add-on"
 tags = ["Import-Export"]
 license = ["SPDX:GPL-2.0-or-later"]
 blender_version_min = "4.4.0"
-# bin/ holds whatever scripts/build_bin.py built on this machine, so a
-# release zip is only valid for the platform it was built on -
-# scripts/build_package.py trims this list to the build host's platform.
-platforms = ["windows-x64", "macos-arm64"]
+platforms = ["windows-x64"]
 wheels = [
-  "wheels/watchdog-6.0.0-cp313-cp313-macosx_11_0_arm64.whl",
-  "wheels/cffi-2.1.1-cp311-cp311-macosx_11_0_arm64.whl",
-  "wheels/watchdog-6.0.0-py3-none-win_amd64.whl",
-  "wheels/cffi-2.1.1-cp311-cp311-win_amd64.whl",
+  "wheels/cffi-2.0.0-cp311-cp311-win_amd64.whl",
+  "wheels/cffi-2.0.0-cp313-cp313-win_amd64.whl",
   "wheels/clr_loader-0.2.10-py3-none-any.whl",
   "wheels/pycparser-3.0-py3-none-any.whl",
-  "wheels/cffi-2.1.1-cp313-cp313-win_amd64.whl",
   "wheels/pythonnet-3.0.5-py3-none-any.whl",
-  "wheels/cffi-2.1.1-cp313-cp313-macosx_11_0_arm64.whl",
-  "wheels/watchdog-6.0.0-cp311-cp311-macosx_11_0_arm64.whl",
+  "wheels/watchdog-6.0.0-py3-none-win_amd64.whl",
 ]
 
 [build]
-# RID-specific MSBuild publication places native assets directly in bin/.
-# Keep the older layout exclusions for existing bundles: dotnet.py accepts
-# bin/ and bin/x64, so foreign runtimes and duplicate assimp copies are not
-# needed. build_bin.py replaces bin/ only after a complete publish succeeds.
+# The .NET build drops native libraries for every architecture it knows
+# about into bin/, but "platforms" above limits this add-on to 64-bit
+# Windows, and dotnet.py only ever loads out of bin/ and bin/x64. Everything
+# else was dead weight - two thirds of the download.
+#
+# bin/x64/assimp.dll and bin/runtimes/win-x64/native/assimp.dll are the same
+# 7.9 MB file byte for byte; the probing path in dotnet.py points at the
+# first, so the second only inflates the package.
+#
+# bin/ is wiped and refilled by scripts/build_bin.py, so anything kept aside
+# in there by hand is not part of the add-on either.
+#
+# Verified by importing an ICE archive and exporting it back to .aqp in a
+# fresh Blender with all of these removed: same 39 meshes, same 11,559
+# vertices, same .aqp out.
 paths_exclude_pattern = [
   "__pycache__/",
   "/.git/",

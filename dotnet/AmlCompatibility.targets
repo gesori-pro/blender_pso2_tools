@@ -77,9 +77,62 @@
         {
           if (Kind == "Importer")
           {
-            code = replaceOnce(code,
-              "ids.Count < 2 || (tris.faceGroups.Count > ids[2]",
-              "ids.Count < 3 || (tris.faceGroups.Count > ids[2]");
+            code = replaceOnce(code, @"            foreach (var tris in aqp.tempTris)
+            {
+                if(tris.name == sanitizedName)
+                {
+                    //We hit a mesh with a duplicate reference, this will then become a distinct mesh
+                    if (ids.Count < 2 || (tris.faceGroups.Count > ids[2] && tris.faceGroups[ids[2]] != 0))
+                    {
+                        break;
+                    }
+                    genTris = tris;
+                    isNewMesh = false;
+                    break;
+                }
+            }
+
+", @"            if (ids.Count >= 3)
+            {
+                foreach (var tris in aqp.tempTris)
+                {
+                    if (tris.name != sanitizedName || tris.baseMeshNodeId != ids[0] || tris.baseMeshDummyId != ids[1]
+                        || tris.faceVerts.Count == 0 || !HasMatchingVertexChannels(tris.faceVerts[0], mesh))
+                    {
+                        continue;
+                    }
+                    // A second copy of the same face group is a distinct mesh.
+                    if (tris.faceGroups.Count > ids[2] && tris.faceGroups[ids[2]] != 0)
+                    {
+                        break;
+                    }
+                    genTris = tris;
+                    isNewMesh = false;
+                    break;
+                }
+            }
+
+");
+            code = replaceOnce(code, @"        /// <summary>
+        /// baseMeshNodeId, baseMeshDummyId, faceGroupId", @"        // VTXLFromFaceVerts allocates channels using the first face as its template.
+        private static bool HasMatchingVertexChannels(VTXL face, SharpAssimp.Mesh mesh)
+        {
+            return (face.rawVertWeights.Count > 0) == mesh.HasBones
+                && (face.vertNormals.Count > 0) == mesh.HasNormals
+                && (face.vertColors.Count > 0) == mesh.HasVertexColors(0)
+                && (face.uv1List.Count > 0) == mesh.HasTextureCoords(0)
+                && (face.uv2List.Count > 0) == mesh.HasTextureCoords(1)
+                && (face.uv3List.Count > 0) == mesh.HasTextureCoords(2)
+                && (face.uv4List.Count > 0) == mesh.HasTextureCoords(3)
+                && (face.vert0x22.Count > 0) == mesh.HasTextureCoords(4)
+                && (face.vert0x23.Count > 0) == mesh.HasTextureCoords(5)
+                && (face.vert0x24.Count > 0) == mesh.HasTextureCoords(6)
+                && (face.vert0x25.Count > 0) == mesh.HasTextureCoords(7)
+                && (face.vertColor2s.Count > 0) == (mesh.HasTextureCoords(8) && mesh.HasTextureCoords(9));
+        }
+
+        /// <summary>
+        /// baseMeshNodeId, baseMeshDummyId, faceGroupId");
           }
           else if (Kind == "Splitter")
           {

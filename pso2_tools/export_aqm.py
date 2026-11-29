@@ -150,6 +150,22 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
 
         from . import bake_rest
 
+        from . import accessory_fig
+
+        path = Path(self.filepath)
+        action = armature.animation_data and armature.animation_data.action
+        if path.name.lower().endswith(accessory_fig.SUFFIX) or (action and accessory_fig.SOURCE in action):
+            if not path.name.lower().endswith(accessory_fig.SUFFIX):
+                self.report({"ERROR"}, "Save this accessory slider action as <model>_fig.aqm")
+                return {"CANCELLED"}
+            try:
+                accessory_fig.save(armature, path)
+            except (OSError, ValueError, aqm.AqmError) as ex:
+                self.report({"ERROR"}, str(ex))
+                return {"CANCELLED"}
+            self.report({"INFO"}, f"Exported {path.name}, accessory slider frames 0-35")
+            return {"FINISHED"}
+
         shaped = armature if self.ignore_applied_shape else None
         keyed = _keyed_channels(armature) if self.ignore_applied_shape else None
         # Only keys someone added over the imported motion can hold the

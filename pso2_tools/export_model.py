@@ -160,6 +160,17 @@ def export(
     clean_effect_nodes(context, aqn)
     name_root_node(context, aqn, path.stem)
 
+    from . import accessory_fig, import_aqm
+
+    rig = import_aqm._find_target_armature(context)
+    fig_rig = rig is not None and accessory_fig.SKELETON in rig
+    if fig_rig:
+        try:
+            aqn = accessory_fig.model_skeleton(rig, aqn)
+        except (ValueError, OSError) as ex:
+            operator.report({"ERROR"}, str(ex))
+            return {"CANCELLED"}
+
     _restored, missing = restore_material_textures(model)
     if missing:
         shown = ", ".join(sorted(missing)[:4])
@@ -190,6 +201,13 @@ def export(
         set_bounding_radius(model, options.get("bounding_radius", GAME_BOUNDING_RADIUS))
 
     package = AquaPackage(model)
+    if fig_rig:
+        try:
+            accessory_fig.save_model_pair(package, aqn, path, overwrite_aqn)
+        except (OSError, ValueError) as ex:
+            operator.report({"ERROR"}, str(ex))
+            return {"CANCELLED"}
+        return {"FINISHED"}
     package.WritePackage(str(path))
 
     aqn_path = path.with_suffix(".aqn")

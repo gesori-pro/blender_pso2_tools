@@ -33,6 +33,8 @@ else:
         Path("/usr/local/opt/dotnet/libexec"),
     ]
 
+_RUNTIME_CONFIG = Path(__file__).with_name("dotnet.runtimeconfig.json")
+
 _loaded = False
 _probing_paths_set = False
 
@@ -48,10 +50,10 @@ def load():
 
     try:
         if dotnet_root := _find_dotnet_root():
-            rt = clr_loader.get_coreclr(dotnet_root=dotnet_root)
+            rt = clr_loader.get_coreclr(runtime_config=_RUNTIME_CONFIG, dotnet_root=dotnet_root)
             pythonnet.load(rt)
         else:
-            pythonnet.load("coreclr")
+            pythonnet.load("coreclr", runtime_config=_RUNTIME_CONFIG)
     except RuntimeError:
         # The runtime is already loaded, e.g. when the extension is
         # re-enabled after an update. It cannot be unloaded, but referencing
@@ -126,7 +128,7 @@ def set_assimp_probing_paths():
         # Older bundles used x64/; MSBuild publish resolves native assets
         # into bin/ itself. Accept both layouts during the transition.
         AssimpLibrary.Instance.Resolver.SetProbingPaths64(
-            [_PROBING_PATH_X64, str(BIN_PATH)]
+            [str(BIN_PATH), _PROBING_PATH_X64]
         )
     else:
         # dotnet publish drops libassimp for this machine into bin/ itself.

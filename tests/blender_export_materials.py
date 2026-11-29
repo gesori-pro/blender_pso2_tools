@@ -119,6 +119,20 @@ class MaterialExportTests(unittest.TestCase):
             self.assertTrue(obj.data.materials[0].get("pso2_material_name"))
         return meshes
 
+    def test_shared_mesh_name_with_different_attachments_and_uv_channels(self):
+        first = bpy.data.objects["Part 0"].data
+        first.name = "Shared#-1#1"
+        while len(first.uv_layers) > 1:
+            first.uv_layers.remove(first.uv_layers[-1])
+        bpy.data.objects["Part 1"].data.name = "Shared#0#3#0"
+
+        model = read_model(self.export("attachments"))
+        self.assertCountEqual(
+            [(m.baseMeshNodeId, m.baseMeshDummyId) for m in model.meshList],
+            [(-1, 1), (0, 3)],
+        )
+        self.assertEqual([s.GetTriangles().Count for s in model.strips], [1, 1])
+
     def test_old_plain_name_reproduces_0398(self):
         for mat in bpy.data.materials:
             mat.name = "Foot_Normal_Corrected_Texture"

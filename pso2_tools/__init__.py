@@ -7,7 +7,7 @@ import bpy
 
 bl_info = {
     "name": "PSO2 Tools",
-    "version": (2, 8, 0),
+    "version": (2, 10, 1),
     "blender": (4, 4, 0),
     "category": "Import-Export",
 }
@@ -25,6 +25,7 @@ from . import (
     dotnet,
     export_aqm,
     export_aqp,
+    face_controls,
     import_aqm,
     import_aqp,
     import_fnp,
@@ -38,12 +39,14 @@ from . import (
 # Imported for the side effect of registering their operators: they have no
 # menu entry, so nothing else in this module refers to them.
 from . import bake_rest as bake_rest
+from . import accessory_fig as accessory_fig
 from . import bake_textures as bake_textures
 from . import game_scene as game_scene
 from . import import_character as import_character
 from . import import_shape_adjust as import_shape_adjust
 from . import reloader as reloader
 from .panels import appearance as appearance
+from .panels import face as face
 from .panels import mesh as mesh
 from .panels import ornaments as ornaments
 from .panels import shape_adjust as shape_adjust
@@ -57,8 +60,10 @@ def register():
     bpy.types.TOPBAR_MT_file_import.prepend(menu_func_import)
     bpy.types.TOPBAR_MT_file_export.prepend(menu_func_export)
     bpy.types.VIEW3D_MT_edit_armature_names.append(operators.rename_bones.menu_func)
+    bpy.types.VIEW3D_MT_pose.append(accessory_fig.menu_func_pose)
 
     scene_props.add_custom_properties()
+    face_controls.add_properties()
     shape_sliders.add_scene_property()
 
 
@@ -67,6 +72,8 @@ def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.types.TOPBAR_MT_file_export.remove(menu_func_export)
     bpy.types.VIEW3D_MT_edit_armature_names.remove(operators.rename_bones.menu_func)
+    bpy.types.VIEW3D_MT_pose.remove(accessory_fig.menu_func_pose)
+    face_controls.remove_properties()
     classes.bpy_unregister()
 
 

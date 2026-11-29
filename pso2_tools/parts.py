@@ -41,16 +41,17 @@ MESH_ID_NAMES = {
 }
 
 
-# GetMeshName now appends a face-group ID. Ornament IDs remain the second
-# # field in both old and new names. AML's reverse parser is private, so
-# this Blender UI adapter still needs to identify the editable field.
-MESH_ID_RE = re.compile(r"mesh\[\d+\]_[^#]+#-?\d+#(?P<dummy>-?\d+)(?:#\d+)?(?:_mesh)?$")
+# The Aqua library names each mesh "mesh[i]_mate_rend_shad_tset" followed by
+# "#baseMeshNodeId#baseMeshDummyId", and since it learned face groups, by
+# "#faceGroupId" too. The mesh id is the dummy id, the second number, not
+# the last one: reading the last would take every mesh's face group (0).
+MESH_ID_RE = re.compile(r"^(mesh\[\d+\]_[^#]*#-?\d+#)(-?\d+)((?:#-?\d+)?)(?:_mesh)?$")
 
 
 def get_mesh_id(name: str) -> MeshId | None:
-    if m := MESH_ID_RE.search(util.remove_blender_suffix(name)):
+    if m := MESH_ID_RE.match(util.remove_blender_suffix(name)):
         try:
-            return MeshId(int(m.group("dummy")))
+            return MeshId(int(m.group(2)))
         except ValueError:
             return None
 
@@ -58,12 +59,12 @@ def get_mesh_id(name: str) -> MeshId | None:
 
 
 def set_mesh_id(obj: bpy.types.Object, mesh_id: MeshId):
-    match = MESH_ID_RE.search(util.remove_blender_suffix(obj.name))
-    if match is None:
+    name = util.remove_blender_suffix(obj.name)
+    m = MESH_ID_RE.match(name)
+    if not m:
         return
-    start, end = match.span("dummy")
-    new_obj_name = obj.name[:start] + str(int(mesh_id)) + obj.name[end:]
 
-    obj.name = new_obj_name
+    suffix = obj.name[len(name) :]
+    obj.name = f"{m.group(1)}{int(mesh_id)}{m.group(3)}{suffix}"
     if obj.data:
-        obj.data.name = util.remove_blender_suffix(new_obj_name) + "_mesh"
+        obj.data.name = f"{m.group(1)}{int(mesh_id)}{m.group(3)}_mesh{suffix}"

@@ -786,7 +786,8 @@ def _strip_zero_uv_layers(objects) -> int:
         if obj.type != "MESH":
             continue
         mesh_data = obj.data
-        for layer in reversed(list(mesh_data.uv_layers)[1:]):
+        for index in range(len(mesh_data.uv_layers) - 1, 0, -1):
+            layer = mesh_data.uv_layers[index]
             count = len(layer.data)
             if not count:
                 mesh_data.uv_layers.remove(layer)

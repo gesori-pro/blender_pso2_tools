@@ -4,19 +4,19 @@ This integrates the model import/export functions of [Aqua-Library](https://gith
 
 ## Installation
 
-Supported platforms: Windows x64 and macOS (Apple Silicon). Install the release zip that matches your OS - the .NET binaries inside are platform-specific.
+The 2.10.1 ZIP supports Windows x64. Apple Silicon users can download the [previous macOS release](https://github.com/gesori-pro/blender_pso2_tools/releases/tag/build-20261010-hotfix).
 
-On Windows, model import runs through the Autodesk FBX SDK as it always has. On other platforms that bridge cannot exist (it is C++/CLI), so import builds the Blender scene directly from the model data instead; the resulting scene and exported files are the same. Set `PSO2_TOOLS_NATIVE_IMPORT=1` to use the direct importer on Windows too.
-
-1. Install the [.NET Runtime 9.0](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) (or newer) for your OS.
-2. Download `pso2_tools-****.zip` from this fork's [latest release](https://github.com/gesori-pro/blender_pso2_tools/releases/latest).
+1. Install the [.NET Runtime 9.0](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) or newer for Windows x64.
+2. Download the Windows extension ZIP from [Releases](https://github.com/gesori-pro/blender_pso2_tools/releases).
 3. In Blender, go to **Edit > Preferences > Add-ons**.
 4. Click the down arrow in the upper-right corner and select **Install from Disk...**.
 5. Select the .zip file you downloaded.
 6. Make sure **PSO2 Tools** is checked in the add-ons list.
 7. Expand **PSO2 Tools** and make sure **Path to pso2_bin/data** is correct. If not, set it to point to your game's install directory.
 
-Tested on Blender 4.4 and 5.1. Importing and exporting models, motions and character files behaves the same on both, down to identical output files. Versions before 4.4 are untested.
+Blender 4.4 or newer is required.
+
+When upgrading, close Blender before replacing the extension, then restart and re-import your model. Loaded .NET libraries cannot be reliably replaced in an already running Blender process.
 
 ## Usage
 
@@ -36,9 +36,21 @@ If an NGS model uses skin textures, they will automatically be imported. You can
 
 The proportions the game applies to an outfit depend on the outfit itself, so the result matches what you see in game rather than a generic body.
 
+Color-variant outfit IDs are resolved to their CMX base models when there is no exact model entry. Empty outfit slots are skipped, and linked outerwear is looked up in the outerwear catalog. **Include Accessories** is experimental and off by default; attachment placement has not been verified in game.
+
 **Files > Import > PSO2 AQM (.aqm)** loads a motion onto the imported armature as an action.
 
 Shape adjusts - the extra per-outfit tweak the game applies on top of the body proportions - are loaded from **Scene > PSO2 Appearance > Shape Adjust**, alongside the sliders that edit them, rather than from the import menu.
+
+### Facial customization (static Blender poses)
+
+Select an imported NGS **face armature**, or a mesh bound to it, and open **Scene > PSO2 Face Customization > Load Face Customization**. Load the matching character file, then select an expression preset and edit the face-motion blend weights. The 51 controls include separate left/right mouth corners, mouth shapes A/I/U/E/O, eyes, brows, nose, and tongue, plus lip opening, mouth-corner position/shape, upper/lower lip shape and ratio, teeth/jaw, eyelash angle/length, and eye shadow. Fields absent from an older file, or without deformation data in the selected face type's motion, are disabled.
+
+The editor reads that face type's own `pl_fm_<id>.ice` from the configured game data. Each edit is rebuilt from a saved baseline; **Neutral Sliders** clears the current preset's weights, and **Restore Previous Face** restores the pose from before loading. Only the selected rig is edited. Original vertex weights, mesh geometry, rest poses and actions are preserved.
+
+This is a static pose editor, not a facial-animation or character-file exporter. An active action/NLA is rejected. Separate teeth/hair rigs are not rebound; teeth controls only affect matching bones on the selected face rig. Pupil shape and animated lip-sync strength are not implemented. Offline Blender deformation checks do not establish full live-game visual equivalence.
+
+Reported inward pupil alignment is still under investigation; this release does not include an eye-alignment fix.
 
 ### Export
 
@@ -142,7 +154,7 @@ stack with the dotnet CLI instead (a stub stands in for the bridge, see
 First, clone the repo with submodules:
 
 ```pwsh
-git clone --recurse https://github.com/dummycount/blender_pso2_tools.git
+git clone --recurse --branch release/build-20261010 https://github.com/gesori-pro/blender_pso2_tools.git
 cd blender_pso2_tools
 ```
 
