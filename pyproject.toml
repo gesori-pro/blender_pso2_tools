@@ -1,6 +1,6 @@
 [project]
 name = "blender_pso2_tools"
-version = "2.10.1"
+version = "2.9.0"
 requires-python = ">= 3.11"
 dependencies = [
   "fake-bpy-module==20260501",

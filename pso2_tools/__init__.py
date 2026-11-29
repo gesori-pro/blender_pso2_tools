@@ -7,7 +7,7 @@ import bpy
 
 bl_info = {
     "name": "PSO2 Tools",
-    "version": (2, 10, 1),
+    "version": (2, 9, 0),
     "blender": (4, 4, 0),
     "category": "Import-Export",
 }
