@@ -4,7 +4,7 @@ This integrates the model import/export functions of [Aqua-Library](https://gith
 
 ## Installation
 
-The November 29 fork build supports Windows x64. Its Blender extension version matches upstream 2.9.0. The date in the ZIP filename and release tag identifies this fork build.
+The 2.10.1 ZIP supports Windows x64. Apple Silicon users can download the [previous macOS release](https://github.com/gesori-pro/blender_pso2_tools/releases/tag/build-20261010-hotfix).
 
 1. Install the [.NET Runtime 9.0](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) or newer for Windows x64.
 2. Download the Windows extension ZIP from [Releases](https://github.com/gesori-pro/blender_pso2_tools/releases).
