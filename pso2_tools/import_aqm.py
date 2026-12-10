@@ -691,7 +691,7 @@ def _get_parent_ids(armature: bpy.types.Object, bones_by_index: dict[int, str]):
             parent_ids[index] = ids_by_bone.get(bone.parent.name, -1)
         else:
             # Parentless bones hang off the skeleton root (node 0).
-            parent_ids[index] = 0
+            parent_ids[index] = -1 if index == 0 else 0
 
     return parent_ids
 

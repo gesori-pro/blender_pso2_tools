@@ -460,10 +460,11 @@ def build_motion(
     frame_count = end_frame + 1
 
     # Sample the posed transforms at each frame.
-    node_names = [armature.name.split("#")[0]] + [
-        name.split("#")[0] for name in export_bones
+    node_names = [
+        (name if name is not None else armature.name).split("#")[0]
+        for name in export_bones
     ]
-    samples: list[list[tuple]] = [[] for _ in range(len(export_bones) + 1)]
+    samples: list[list[tuple]] = [[] for _ in export_bones]
 
     current_frame = scene.frame_current
     try:
@@ -471,13 +472,14 @@ def build_motion(
             scene.frame_set(frame)
             absolute: dict[str, Vector] = {}
 
-            # Node 0 is the skeleton root: the armature object itself,
-            # relative to the FBX axis conversion.
-            _sample_matrix(
-                samples[0], _CONVERSION.inverted() @ armature.matrix_basis, None
-            )
+            for index, name in enumerate(export_bones):
+                if name is None:
+                    # Older imports represent node 0 with the armature object.
+                    _sample_matrix(
+                        samples[index], _CONVERSION.inverted() @ armature.matrix_basis, None
+                    )
+                    continue
 
-            for index, name in enumerate(export_bones, start=1):
                 pose_bone = armature.pose.bones[name]
 
                 # The bone's transform relative to its parent is the rest
@@ -642,8 +644,8 @@ def _sample_matrix(node_samples: list, local: Matrix, bone_scale: Vector | None)
     )
 
 
-def _get_export_bones(armature: bpy.types.Object) -> list[str]:
-    """Bone names to export, ordered by node index starting at 1.
+def _get_export_bones(armature: bpy.types.Object) -> list[str | None]:
+    """Bone names by AQM node index. None denotes an implicit armature root.
 
     Trailing bones flagged with 0x400 in the second bone short (outfit
     physics bones, which the game never animates) are dropped, matching
@@ -680,12 +682,14 @@ def _get_export_bones(armature: bpy.types.Object) -> list[str]:
     if not ids:
         raise ExportError("All bones are flagged as not animatable")
 
-    expected = list(range(1, len(ids) + 1))
+    first = 0 if ids[0] == 0 else 1
+    expected = list(range(first, first + len(ids)))
     if ids != expected:
         missing = sorted(set(expected) - set(ids))[:10]
         raise ExportError(f"Bone IDs are not contiguous. Missing node IDs: {missing}")
 
-    return [bones_by_id[i][0] for i in ids]
+    names = [bones_by_id[i][0] for i in ids]
+    return [None, *names] if first == 1 else names
 
 
 def _make_node_tree_flag(
