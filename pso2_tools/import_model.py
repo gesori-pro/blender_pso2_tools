@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypedDict, cast, get_type_hints
+from uuid import uuid4
 
 import bpy
 
@@ -54,6 +55,9 @@ class FbxImportOptions(TypedDict, total=False):
 
 
 class ImportOptions(FbxImportOptions, total=False):
+    embedded_lod: int
+    source_ice: Path
+    source_ice_sha256: str
     include_tangent_binormal: bool
     apply_shape_adjust: bool
     preserve_ngs_weights: bool
@@ -114,11 +118,15 @@ def import_ice_file(
             if isinstance(obj, objects.CmxObjectWithFile):
                 high_quality = file_hash == obj.file.ex.hash
 
+    from . import model_ice
+
+    # Fingerprint the whole container once, even when it holds several AQP files.
+    digest = model_ice.digest(path)
     return _import_models(
         operator,
         context,
         [ice.IceFile.load(path)],
-        options=options,
+        options={**(options or {}), "source_ice": path.absolute(), "source_ice_sha256": digest},
         high_quality=high_quality,
         **kwargs,
     )
@@ -214,6 +222,7 @@ def _import_models(
     # onto the body it belongs to and not onto whatever was imported last.
     armatures: dict[str, bpy.types.Object] = {}
 
+    batch = uuid4().hex
     for model in files.model_files:
         debug_print("Importing", model.name)
         name = model.name.removesuffix(".aqp")
@@ -228,6 +237,7 @@ def _import_models(
             model,
             aqn,
             options=options,
+            batch=batch,
         )
         if "FINISHED" not in result:
             return result
@@ -309,7 +319,7 @@ def _import_models(
         inner_count := material.update_innerwear_slots(model_materials.textures)
     ):
         operator.report(
-            {"INFO"}, f"Applied innerwear textures to {inner_count} materials"
+            {"INFO"}, _report('Applied innerwear textures to {value0} materials').format(value0=inner_count)
         )
     # Classic layering wear paints the body and inner layers into the same
     # material, so those textures have to come along; with no innerwear
@@ -373,7 +383,7 @@ def _apply_shape_adjust(
     try:
         motion = aqm.parse_aqm(shape.data)
     except aqm.AqmError as ex:
-        operator.report({"WARNING"}, f"{shape.name}: {ex}")
+        operator.report({"WARNING"}, _report('{value0}: {value1}').format(value0=shape.name,value1=ex))
         return
 
     loaded = shape_sliders.load_shape_adjust(context, motion, shape.name, armature)
@@ -442,6 +452,7 @@ def _import_aqp(
     aqp: Path | datafile.DataFile,
     aqn: Path | datafile.DataFile | None,
     options: ImportOptions | None = None,
+    batch: str | None = None,
 ) -> tuple[OperatorResult, list[material.Material]]:
     from AquaModelLibrary.Core.General import FbxExporterNative
     from AquaModelLibrary.Data.PSO2.Aqua import AquaMotion, AquaNode, AquaPackage
@@ -458,20 +469,30 @@ def _import_aqp(
         aqp_data = aqp.data
         aqp_name = aqp.name
 
-    package = AquaPackage(aqp_data)
-    model = package.models[0]
+    package = AquaPackage(ice.managed_bytes(aqp_data))
+    level = options.get("embedded_lod", 1)
+    if not 1 <= level <= package.models.Count:
+        operator.report({"ERROR"}, _report("LOD {lod} is not available in {name}.").format(lod=level, name=aqp_name))
+        return {"CANCELLED"}, []
+    model = package.models[level - 1]
+
+    from . import model_source, static_aqp
+
+    static_part = static_aqp.is_build_part(model)
 
     # TODO: for linked outerwear, just get the material info from the model
     # but don't import the model.
 
     if aqn is not None:
         aqn_data = aqn.read_bytes() if isinstance(aqn, Path) else aqn.data
-        skeleton = AquaNode(aqn_data)
+        skeleton = AquaNode(ice.managed_bytes(aqn_data))
     else:
+        aqn_data = None
         skeleton = AquaNode.GenerateBasicAQN()
 
-    if model.objc.type > 0xC32:
-        model.splitVSETPerMesh()
+    # splitVSETPerMesh remaps shared control points in first-use order.
+    mapping = None if static_part else model_source.vertex_map(model)
+    model.splitVSETPerMesh()
 
     model.FixHollowMatNaming()
 
@@ -559,10 +580,7 @@ def _import_aqp(
         if bone_axes == "AUTO":
             operator.report(
                 {"WARNING"},
-                "Imported with Automatic Bone Orientation. The bones no"
-                " longer match the game's skeleton, so a motion exported"
-                " from this armature will carry the wrong bone lengths."
-                " Re-import with that option off before posing.",
+                _report("Imported with Automatic Bone Orientation. The bones no longer match the game's skeleton, so a motion exported from this armature will carry the wrong bone lengths. Re-import with that option off before posing."),
             )
 
         if raw_skin and raw_skin["meshes"]:
@@ -585,6 +603,16 @@ def _import_aqp(
         if removed := _strip_zero_uv_layers(context.selected_objects):
             debug_print(f"Removed {removed} zero-filled UV layers")
 
+        if static_part:
+            static_aqp.capture(
+                operator, context, package, aqp_name, aqp_data, options.get("source_ice")
+            )
+        else:
+            model_source.capture(
+                operator, context, model, mapping, aqp_name, aqp_data, aqn_data, batch or uuid4().hex, level,
+                ice_path=options.get("source_ice"), ice_hash=options.get("source_ice_sha256"),
+            )
+
     # Python.NET hands the filled list back as a second return value; the
     # one passed in stays empty.
     generic_materials, mesh_mat_mapping = model.GetUniqueMaterials(List[int]())
@@ -606,6 +634,9 @@ def _attach_tsta_data(model, mesh_mat_mapping, materials: list) -> None:
     model travels through on export has nowhere to carry any of that. Keep
     the whole entry with the material so the exporter can write it back.
     """
+    from AquaModelLibrary.Data.PSO2.Aqua import AquaObject
+    from System import ArgumentOutOfRangeException
+
     for mesh_index in range(mesh_mat_mapping.Count):
         mat_index = mesh_mat_mapping[mesh_index]
         if mat_index < 0 or mat_index >= len(materials):
@@ -619,26 +650,27 @@ def _attach_tsta_data(model, mesh_mat_mapping, materials: list) -> None:
         if not 0 <= mesh.tsetIndex < model.tsetList.Count:
             continue
 
-        tset = model.tsetList[mesh.tsetIndex]
-        entries = []
-        for k in range(tset.tstaTexIDs.Count):
-            tsta_index = tset.tstaTexIDs[k]
-            if not 0 <= tsta_index < model.tstaList.Count:
-                continue
-            tsta = model.tstaList[tsta_index]
-            entries.append(
-                {
-                    "name": str(tsta.texName.GetString()),
-                    "tag": int(tsta.tag),
-                    "usage": int(tsta.texUsageOrder),
-                    "uv": int(tsta.modelUVSet),
-                    "i3": int(tsta.unkInt3),
-                    "i4": int(tsta.unkInt4),
-                    "i5": int(tsta.unkInt5),
-                }
-            )
-
-        materials[mat_index].tsta_data = entries
+        try:
+            textures = AquaObject.GetTexListTSTAs(model, mesh.tsetIndex)
+        except ArgumentOutOfRangeException:
+            # Preserve tolerant import of damaged sets; AML only skips -1.
+            textures = [
+                model.tstaList[index]
+                for index in model.tsetList[mesh.tsetIndex].tstaTexIDs
+                if 0 <= index < model.tstaList.Count
+            ]
+        materials[mat_index].tsta_data = [
+            {
+                "name": str(tsta.texName.GetString()),
+                "tag": int(tsta.tag),
+                "usage": int(tsta.texUsageOrder),
+                "uv": int(tsta.modelUVSet),
+                "i3": int(tsta.unkInt3),
+                "i4": int(tsta.unkInt4),
+                "i5": int(tsta.unkInt5),
+            }
+            for tsta in textures
+        ]
 
 
 def _strip_zero_uv_layers(objects) -> int:
@@ -658,7 +690,11 @@ def _strip_zero_uv_layers(objects) -> int:
         if obj.type != "MESH":
             continue
         mesh_data = obj.data
-        for layer in list(mesh_data.uv_layers)[1:]:
+        # Removing a layer reallocates Blender's CustomData array and can
+        # invalidate all cached layer references (including in Blender 4.4).
+        # Walk backwards and fetch each layer anew, keeping the first UV set.
+        for index in range(len(mesh_data.uv_layers) - 1, 0, -1):
+            layer = mesh_data.uv_layers[index]
             count = len(layer.data)
             if not count:
                 mesh_data.uv_layers.remove(layer)

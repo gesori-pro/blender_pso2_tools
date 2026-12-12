@@ -13,7 +13,7 @@ _DLL_NAMES = [
     "ZamboniLib.dll",
 ]
 
-_PROBING_PATH_X64 = str(BIN_PATH / "x64")
+_PROBING_PATHS_X64 = [str(BIN_PATH), str(BIN_PATH / "x64")]
 
 _DOTNET_ROOT = Path("C:/Program Files/dotnet")
 
@@ -54,6 +54,8 @@ def set_assimp_probing_paths():
 
     from SharpAssimp.Unmanaged import AssimpLibrary
 
-    AssimpLibrary.Instance.Resolver.SetProbingPaths64([_PROBING_PATH_X64])
+    # Packaged native DLLs live directly in bin/. Keep the older bin/x64
+    # layout as a fallback for installations built with that directory.
+    AssimpLibrary.Instance.Resolver.SetProbingPaths64(_PROBING_PATHS_X64)
 
     _probing_paths_set = True

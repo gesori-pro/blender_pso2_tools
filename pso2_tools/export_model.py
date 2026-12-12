@@ -1,5 +1,8 @@
+
+from .translations import report as _report
 import json
 import re
+import struct
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
@@ -7,6 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, TypedDict, cast, get_type_hints
 
 import bpy
+import numpy as np
 from mathutils import Matrix
 
 from . import dotnet, fbx_wrapper
@@ -56,6 +60,16 @@ class FbxExportOptions(TypedDict, total=False):
 
 
 class ExportOptions(FbxExportOptions, total=False):
+    preserve_source: bool
+    model_lod: str
+    overwrite_lod_aqp: bool
+    repack_model_ice: bool
+    overwrite_model_ice: bool
+    ignore_pose: bool
+    ignore_applied_shape: bool
+    repack_lod_ice: bool
+    share_lod_mesh: bool
+    overwrite_lod_ice: bool
     rigid: bool
     override_bounding_radius: bool
     bounding_radius: float
@@ -80,21 +94,77 @@ def export(
     overwrite_aqn=False,
     options: ExportOptions | None = None,
 ) -> OperatorResult:
+    from . import model_ice, static_aqp
+
+    options = options or {}
+    repack = options.get("repack_model_ice", False)
+    if repack and (options.get("repack_lod_ice") or not options.get("preserve_source", True)
+                   or any(static_aqp.INDEX in o for o in static_aqp._meshes(context, options))):
+        operator.report({"ERROR"}, _report(model_ice._SOURCE))
+        return {"CANCELLED"}
+    result = static_aqp.try_export(operator, context, path, is_ngs, options)
+    if result is not None:
+        return result
+
+    from System import Exception as DotNetError
+    from . import bake_rest, model_source
+
+    try:
+        objects = list(static_aqp._meshes(context, options))
+        outputs = []
+        ice_sources = []
+        for target, meshes, source in model_source.jobs(objects, path, options):
+            if repack:
+                if source is None or not source.get("ice_path"):
+                    raise ValueError(_report(model_ice._SOURCE))
+                ice_sources.append(source)
+            rigs = {parent for obj in meshes for parent in _required_objects(obj)
+                    if parent.type == "ARMATURE"}
+            if len(rigs) > 1:
+                raise ValueError(_report(model_source._MIXED))
+            rig = next(iter(rigs), None)
+            preserve = source is not None and options.get("preserve_source", True)
+            armature = rig if preserve or options.get("ignore_pose", True) else None
+            unbaked = rig if options.get("ignore_applied_shape", True) else None
+            with bake_rest.pose_suspended(armature), bake_rest.bake_suspended(unbaked):
+                if preserve:
+                    result = model_source.encode(context, source, meshes, rig, options)
+                else:
+                    # Use the same set for FBX, bone metadata and texture recovery.
+                    scoped = dict(options, use_selection=True, use_active_collection=False,
+                                  use_visible=False, collection="")
+                    with context.temp_override(selected_objects=meshes):
+                        result = _rebuild(operator, context, target, is_ngs, scoped, meshes, rig)
+                outputs.append((target, result))
+        backups = model_source.publish(
+            outputs, overwrite_aqn, ice_sources=ice_sources if repack else None,
+            overwrite_ice=options.get("overwrite_model_ice", False),
+        )
+    except (ValueError, OSError, RuntimeError, IndexError, KeyError, TypeError, ArithmeticError,
+            struct.error, np.linalg.LinAlgError, DotNetError) as ex:
+        operator.report({"ERROR"}, str(ex))
+        return {"CANCELLED"}
+    for backup in backups:
+        operator.report({"WARNING"}, _report("Export succeeded. Could not remove backup {path}.").format(path=backup))
+    if repack:
+        operator.report({"INFO"}, _report("Saved {count} AQP files and verified the repacked ICE in {folder}.").format(
+            count=len(outputs), folder=path.parent))
+    else:
+        operator.report({"INFO"}, _report("Saved and verified {count} AQP files.").format(count=len(outputs)))
+    return {"FINISHED"}
+
+
+def _rebuild(operator, context, path, is_ngs, options, meshes, rig):
+    from . import model_source
     from AquaModelLibrary.Core.General import AssimpModelImporter
     from AquaModelLibrary.Data.PSO2.Aqua import AquaNode, AquaObject, AquaPackage
 
     dotnet.set_assimp_probing_paths()
 
-    options = options or {}
-
     if len(path.stem) > MAX_MODEL_NAME:
         operator.report(
             {"WARNING"},
-            f"'{path.stem}' is {len(path.stem)} characters. The package stores"
-            " the entry name in 32 bytes and appends '_l1.aqo' to the file"
-            " name, so a longer one is cut off - the file still writes, but it"
-            " can read back with no model in it. Keep the name to"
-            f" {MAX_MODEL_NAME} characters.",
+            _report("'{value0}' is {value1} characters. The package stores the entry name in 32 bytes and appends '_l1.aqo' to the file name, so a longer one is cut off - the file still writes, but it can read back with no model in it. Keep the name to {value2} characters.").format(value0=path.stem,value1=len(path.stem),value2=MAX_MODEL_NAME),
         )
 
     with TemporaryDirectory() as tempdir:
@@ -110,7 +180,7 @@ def export(
             )
 
         if "FINISHED" not in result:
-            return result
+            raise ValueError(_report(model_source._VERIFY).format(name=path.name))
 
         AssimpModelImporter.scaleHandling = (
             AssimpModelImporter.ScaleHandling.FileScaling
@@ -129,40 +199,34 @@ def export(
             ),
         )
 
-    restore_bone_flags(context, aqn)
-    clean_effect_nodes(context, aqn)
-    name_root_node(context, aqn, path.stem)
-
-    _restored, missing = restore_material_textures(model)
+    if model.IsNGS != is_ngs:
+        raise ValueError(_report(model_source._VERIFY).format(name=path.name))
+    rigs = [rig] if rig else []
+    restore_bone_flags(rigs, aqn)
+    clean_effect_nodes(rigs, aqn)
+    name_root_node(rigs, aqn, path.stem)
+    materials = {slot.material for obj in meshes for slot in obj.material_slots if slot.material}
+    _restored, missing = restore_material_textures(model, materials)
     if missing:
         shown = ", ".join(sorted(missing)[:4])
         more = "..." if len(missing) > 4 else ""
         operator.report(
             {"WARNING"},
-            f"{len(missing)} materials have no saved texture list"
-            f" ({shown}{more}), so their texture names are whatever the"
-            " conversion guessed. Re-import the model with a current version"
-            " of this add-on to record them.",
+            _report('{value0} materials have no saved texture list ({value1}{value2}), so their texture names are whatever the conversion guessed. Re-import the model with a current version of this add-on to record them.').format(value0=len(missing),value1=shown,value2=more),
         )
 
     if stripped := strip_padded_uvs(model):
         operator.report(
             {"INFO"},
-            f"Dropped {stripped} zero-filled UV blocks the FBX conversion"
-            " padded in.",
+            _report('Dropped {value0} zero-filled UV blocks the FBX conversion padded in.').format(value0=stripped),
         )
 
     if options.get("override_bounding_radius"):
         set_bounding_radius(model, options.get("bounding_radius", GAME_BOUNDING_RADIUS))
 
-    package = AquaPackage(model)
-    package.WritePackage(str(path))
-
-    aqn_path = path.with_suffix(".aqn")
-    if overwrite_aqn or not aqn_path.exists():
-        aqn_path.write_bytes(aqn.GetBytesNIFL())  # type: ignore
-
-    return {"FINISHED"}
+    expected = model_source.signature(model)
+    data = bytes(AquaPackage(model).GetPackageBytes(path.stem + ".aqp"))
+    return data, bytes(aqn.GetBytesNIFL()), [expected]
 
 
 def set_bounding_radius(model, radius: float) -> float:
@@ -184,7 +248,7 @@ def set_bounding_radius(model, radius: float) -> float:
     return previous
 
 
-def name_root_node(context: bpy.types.Context, aqn, model_name: str) -> bool:
+def name_root_node(rigs, aqn, model_name: str) -> bool:
     """Rebuild node 0, the skeleton root the conversion leaves degenerate.
 
     The game writes it named after the model and with flags, as in
@@ -204,7 +268,7 @@ def name_root_node(context: bpy.types.Context, aqn, model_name: str) -> bool:
         return False
 
     name, flags = model_name, None
-    for obj in bpy.data.objects:
+    for obj in rigs:
         if obj.type != "ARMATURE":
             continue
         # Blender appends .001 to duplicate names; the flags are hex.
@@ -240,7 +304,7 @@ def name_root_node(context: bpy.types.Context, aqn, model_name: str) -> bool:
     return True
 
 
-def restore_bone_flags(context: bpy.types.Context, aqn) -> int:
+def restore_bone_flags(rigs, aqn) -> int:
     """Put the second bone flag back on the nodes the conversion flattened.
 
     Bone names carry two flags, `name#short1#short2`. Coming back out of
@@ -251,7 +315,7 @@ def restore_bone_flags(context: bpy.types.Context, aqn) -> int:
     read the flags off those and write them back.
     """
     flags: dict[str, tuple[int, int]] = {}
-    for obj in bpy.data.objects:
+    for obj in rigs:
         if obj.type != "ARMATURE":
             continue
         for bone in obj.data.bones:  # type: ignore
@@ -282,7 +346,7 @@ def restore_bone_flags(context: bpy.types.Context, aqn) -> int:
     return fixed
 
 
-def clean_effect_nodes(context: bpy.types.Context, aqn) -> tuple[int, int]:
+def clean_effect_nodes(rigs, aqn) -> tuple[int, int]:
     """Rebuild the NODO list from the bones that actually belong in it.
 
     The FBX conversion files every scene node it does not take for a bone
@@ -300,7 +364,7 @@ def clean_effect_nodes(context: bpy.types.Context, aqn) -> tuple[int, int]:
     from AquaModelLibrary.Data.DataTypes.SetLengthStrings import PSO2String
 
     bone_flags: dict[str, tuple[int, int]] = {}
-    for obj in bpy.data.objects:
+    for obj in rigs:
         if obj.type != "ARMATURE":
             continue
         for bone in obj.data.bones:  # type: ignore
@@ -341,10 +405,10 @@ _MATERIAL_NAME = re.compile(
 )
 
 
-def _material_texture_data() -> dict[str, list[dict]]:
+def _material_texture_data(materials) -> dict[str, list[dict]]:
     """The texture register lists saved on materials at import, by name."""
     result: dict[str, list[dict]] = {}
-    for mat in bpy.data.materials:
+    for mat in materials:
         raw = mat.get("pso2_tsta")
         if not raw:
             continue
@@ -356,7 +420,9 @@ def _material_texture_data() -> dict[str, list[dict]]:
         except ValueError:
             continue
         if data:
-            result.setdefault(match.group("name"), data)
+            name = match.group("name")
+            if result.setdefault(name, data) != data:
+                raise ValueError(_report("Different texture sets share material name {name}.").format(name=name))
     return result
 
 
@@ -380,7 +446,7 @@ def _saved_entries(saved: dict[str, list[dict]], mate_name: str) -> list[dict] |
     return saved.get(f"{match['base']}({match['n']})") or saved.get(match["base"])
 
 
-def restore_material_textures(model) -> tuple[int, set[str]]:
+def restore_material_textures(model, materials=()) -> tuple[int, set[str]]:
     """Rebuild the texture registers from the lists saved at import.
 
     The FBX between Blender and the conversion names textures after the
@@ -392,7 +458,7 @@ def restore_material_textures(model) -> tuple[int, set[str]]:
     looks like. Returns (materials restored, material names with nothing
     saved).
     """
-    saved = _material_texture_data()
+    saved = _material_texture_data(materials)
     missing: set[str] = set()
     if not model.meshList.Count or not model.mateList.Count:
         return 0, missing
@@ -462,7 +528,7 @@ def restore_material_textures(model) -> tuple[int, set[str]]:
             ids = CsList[Int32]()
             for entry in entries:
                 ids.Add(tsta_index(entry, template_index))
-            tset = old_tset  # value type copy
+            tset = old_tset.Clone()
             tset.tstaTexIDs = ids
             tset.texCount = ids.Count
             new_tset.append(tset)
@@ -503,7 +569,7 @@ def restore_material_textures(model) -> tuple[int, set[str]]:
                         "i5": int(old_tsta.unkInt5),
                     }
                     ids.Add(tsta_index(entry, old_tsta_index))
-                tset = old_tset
+                tset = old_tset.Clone()
                 tset.tstaTexIDs = ids
                 tset.texCount = ids.Count
                 new_tset.append(tset)
@@ -588,8 +654,10 @@ def strip_padded_uvs(model) -> int:
     its file size and carries a vertex layout the game never wrote.
     """
     cleared = 0
+    changed = []
     for index in range(model.vtxlList.Count):
         vtxl = model.vtxlList[index]
+        before = cleared
         for attribute in ("uv2List", "uv3List", "uv4List"):
             uv_list = getattr(vtxl, attribute, None)
             if uv_list is None or not uv_list.Count:
@@ -600,6 +668,33 @@ def strip_padded_uvs(model) -> int:
             ):
                 uv_list.Clear()
                 cleared += 1
+        if cleared != before:
+            changed.append(index)
+
+    if changed:
+        from AquaModelLibrary.Data.PSO2.Aqua.AquaObjectData import VTXE
+
+        # AssimpAquaConvertFull creates one layout per VSET. NGS stores its
+        # index in vtxeCount; Classic stores the number of elements instead.
+        ngs = model.IsNGS
+        for index in changed:
+            vset = model.vsetList[index]
+            layout, size = VTXE.ConstructFromVTXL(model.vtxlList[index], 0)
+            model.vtxeList[vset.vtxeCount if ngs else index] = layout
+            if not ngs:
+                vset.vtxeCount = layout.vertDataTypes.Count
+                vset.vertDataSize = size
+                model.vsetList[index] = vset
+
+        largest = max(layout.GetVTXESize() for layout in model.vtxeList)
+        objc = model.objc
+        objc.largetsVtxl = largest
+        model.objc = objc
+        if ngs:
+            for index in range(model.vsetList.Count):
+                vset = model.vsetList[index]
+                vset.vertDataSize = largest
+                model.vsetList[index] = vset
 
     return cleared
 
@@ -623,7 +718,7 @@ def _include_parents(context: bpy.types.Context, fbx_options: ExportOptions):
         raise TypeError()
 
     if use_selection:
-        meshes = list(_get_selected_meshes(ctx_objects))
+        meshes = [obj for obj in ctx_objects if obj.type == "MESH"]
     elif use_visible:
         meshes = list(_get_visible_meshes(ctx_objects))
     else:
@@ -744,10 +839,6 @@ def _layer_chain(layer_collection, obj, chain: list | None = None) -> list | Non
 
 def _get_visible_meshes(objects: Iterable[bpy.types.Object]):
     return (obj for obj in objects if obj.type == "MESH" and obj.visible_get())
-
-
-def _get_selected_meshes(objects: Iterable[bpy.types.Object]):
-    return (obj for obj in objects if obj.type == "MESH" and obj.select_get())
 
 
 def _get_fbx_options(options: ExportOptions):

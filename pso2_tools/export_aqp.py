@@ -5,7 +5,7 @@ import bpy
 from bpy_extras.io_utils import ExportHelper, axis_conversion, orientation_helper
 from mathutils import Matrix
 
-from . import classes, export_model, import_aqm
+from . import classes, export_model
 
 
 # https://github.com/nutti/fake-bpy-module/issues/376
@@ -27,12 +27,55 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
             ("NGS", "NGS", "Export for PSO2 NGS"),
             ("CLASSIC", "Classic", "Export for PSO2 classic"),
         ],
-        default="NGS",
+        default="NGS", translation_context="PSO2Tools",
     )
     overwrite_aqn: bpy.props.BoolProperty(
         name="Overwrite .aqn",
         description="If a .aqn file with the same name exists, overwrite it",
-        default=False,
+        default=False, translation_context="PSO2Tools",
+    )
+    preserve_source: bpy.props.BoolProperty(
+        name="Preserve original AQP",
+        description="Keep the source layout, weights, materials and skeleton. Turn off to rebuild after structural edits",
+        default=True, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    model_lod: bpy.props.EnumProperty(
+        name="Model LOD",
+        items=[
+            ("AUTO", "Each included LOD", "Write each included level as a separate AQP"),
+            ("1", "LOD 1", ""), ("2", "LOD 2", ""), ("3", "LOD 3", ""),
+        ],
+        default="AUTO", options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    overwrite_lod_aqp: bpy.props.BoolProperty(
+        name="Overwrite additional LOD files",
+        description="Allow replacing other AQP levels beside the chosen file",
+        default=False, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    repack_model_ice: bpy.props.BoolProperty(
+        name="Repack original ICE",
+        description="Save a copy of the imported ICE beside the AQP. Replace only the exported AQP files and keep all embedded LODs",
+        default=False, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    overwrite_model_ice: bpy.props.BoolProperty(
+        name="Overwrite previous ICE exports",
+        description="Allow replacing a previously exported model ICE in the output folder",
+        default=False, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    repack_lod_ice: bpy.props.BoolProperty(
+        name="Repack LOD 1-3 ICE files",
+        description="Save three ICE files beside the AQP, replacing only the matching AQP in each original",
+        default=False, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    share_lod_mesh: bpy.props.BoolProperty(
+        name="Use this mesh for all LODs",
+        description="Replace distinct compatible LOD meshes with the edited model. Keep each LOD's internal name, AQN and textures",
+        default=False, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
+    )
+    overwrite_lod_ice: bpy.props.BoolProperty(
+        name="Overwrite previous ICE exports",
+        description="Allow replacing existing output files. The three source ICE files are always protected",
+        default=False, options={"SKIP_SAVE"}, translation_context="PSO2Tools",
     )
     ignore_pose: bpy.props.BoolProperty(
         name="Ignore Pose",
@@ -43,7 +86,7 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
             " is easy to miss. Turn this off to export exactly what is on"
             " screen"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     ignore_applied_shape: bpy.props.BoolProperty(
         name="Ignore Applied Shape",
@@ -54,26 +97,26 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
             " of it, so a model exported afterwards comes out shaped twice."
             " Has no effect on a model that was never baked"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     use_selection: bpy.props.BoolProperty(
         name="Selected Objects",
         description="Export selected and visible objects only",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     use_visible: bpy.props.BoolProperty(
-        name="Visible Objects", description="Export visible objects only", default=False
+        name="Visible Objects", description="Export visible objects only", default=False, translation_context="PSO2Tools"
     )
     use_active_collection: bpy.props.BoolProperty(
         name="Active Collection",
         description="Export only objects from the active collection (and its children)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     collection: bpy.props.StringProperty(
         name="Source Collection",
         description="Export only objects from this collection (and its children)",
-        default="",
+        default="", translation_context="PSO2Tools",
     )
     global_scale: bpy.props.FloatProperty(
         name="Scale",
@@ -82,12 +125,12 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         max=1000.0,
         soft_min=0.01,
         soft_max=1000.0,
-        default=1.0,
+        default=1.0, translation_context="PSO2Tools",
     )
     apply_unit_scale: bpy.props.BoolProperty(
         name="Apply Unit",
         description="Take into account current Blender units settings (if unset, raw Blender Units values are used as-is)",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     apply_scale_options: bpy.props.EnumProperty(
         items=(
@@ -115,28 +158,28 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         name="Apply Scalings",
         description="How to apply custom and units scalings in generated FBX file "
         "(Blender uses FBX scale to detect units on import, "
-        "but many other applications do not handle the same way)",
+        "but many other applications do not handle the same way)", translation_context="PSO2Tools",
     )
 
     use_space_transform: bpy.props.BoolProperty(
         name="Use Space Transform",
         description="Apply global space transform to the object rotations. When disabled "
         "only the axis space is written to the file and all object transforms are left as-is",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_space_transform: bpy.props.BoolProperty(
         name="Apply Transform",
         description="Bake space transform into object data, avoids getting unwanted rotations to objects when "
         "target space is not aligned with Blender's space "
         "(WARNING! experimental option, use at own risk, known to be broken with armatures/animations)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
 
     use_mesh_modifiers: bpy.props.BoolProperty(
         name="Apply Modifiers",
         description="Apply modifiers to mesh objects (except Armature ones) - "
         "WARNING: prevents exporting shape keys",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     mesh_smooth_type: bpy.props.EnumProperty(
@@ -152,36 +195,36 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         ),
         description="Export smoothing information "
         "(prefer 'Normals Only' option if your target importer understand split normals)",
-        default="OFF",
+        default="OFF", translation_context="PSO2Tools",
     )
 
     use_subsurf: bpy.props.BoolProperty(
         name="Export Subdivision Surface",
         description="Export the last Catmull-Rom subdivision modifier as FBX subdivision "
         "(does not apply the modifier even if 'Apply Modifiers' is enabled)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     use_mesh_edges: bpy.props.BoolProperty(
         name="Loose Edges",
         description="Export loose edges (as two-vertices polygons)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     use_tspace: bpy.props.BoolProperty(
         name="Tangent Space",
         description="Add binormal and tangent vectors, together with normal they form the tangent space "
         "(will only work correctly with tris/quads only meshes!)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     use_triangles: bpy.props.BoolProperty(
         name="Triangulate Faces",
         description="Convert all faces to triangles",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     add_leaf_bones: bpy.props.BoolProperty(
         name="Add Leaf Bones",
         description="Append a final bone to the end of each chain to specify last bone length "
         "(use this when you intend to edit the armature from exported data)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     primary_bone_axis: bpy.props.EnumProperty(
         name="Primary Bone Axis",
@@ -193,7 +236,7 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
             ("-Y", "-Y Axis", ""),
             ("-Z", "-Z Axis", ""),
         ),
-        default="X",
+        default="X", translation_context="PSO2Tools",
     )
     secondary_bone_axis: bpy.props.EnumProperty(
         name="Secondary Bone Axis",
@@ -205,12 +248,12 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
             ("-Y", "-Y Axis", ""),
             ("-Z", "-Z Axis", ""),
         ),
-        default="Y",
+        default="Y", translation_context="PSO2Tools",
     )
     use_armature_deform_only: bpy.props.BoolProperty(
         name="Only Deform Bones",
         description="Only write deforming bones (and non-deforming ones when they have deforming children)",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     armature_nodetype: bpy.props.EnumProperty(
         name="Armature FBXNode Type",
@@ -230,36 +273,36 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         description="FBX type of node (object) used to represent Blender's armatures "
         "(use the Null type unless you experience issues with the other app, "
         "as other choices may not import back perfectly into Blender...)",
-        default="NULL",
+        default="NULL", translation_context="PSO2Tools",
     )
     bake_anim: bpy.props.BoolProperty(
         name="Baked Animation",
         description="Export baked keyframe animation",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_anim_use_all_bones: bpy.props.BoolProperty(
         name="Key All Bones",
         description="Force exporting at least one key of animation for all bones "
         "(needed with some target applications, like UE4)",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_anim_use_nla_strips: bpy.props.BoolProperty(
         name="NLA Strips",
         description="Export each non-muted NLA strip as a separated FBX's AnimStack, if any, "
         "instead of global scene animation",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_anim_use_all_actions: bpy.props.BoolProperty(
         name="All Actions",
         description="Export each action as a separated FBX's AnimStack, instead of global scene animation "
         "(note that animated objects will get all actions compatible with them, "
         "others will get no animation at all)",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_anim_force_startend_keying: bpy.props.BoolProperty(
         name="Force Start/End Keying",
         description="Always add a keyframe at start and end of actions for animated channels",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_anim_step: bpy.props.FloatProperty(
         name="Sampling Rate",
@@ -268,7 +311,7 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         max=100.0,
         soft_min=0.1,
         soft_max=10.0,
-        default=1.0,
+        default=1.0, translation_context="PSO2Tools",
     )
     bake_anim_simplify_factor: bpy.props.FloatProperty(
         name="Simplify",
@@ -277,21 +320,21 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         max=100.0,  # No simplification to up to 10% of current magnitude tolerance.
         soft_min=0.0,
         soft_max=10.0,
-        default=1.0,  # default: min slope: 0.005, max frame step: 10.
+        default=1.0, translation_context="PSO2Tools",  # default: min slope: 0.005, max frame step: 10.
     )
     batch_mode: bpy.props.StringProperty(
         name="Batch Mode",
         default="OFF",
-        options={"HIDDEN"},
+        options={"HIDDEN"}, translation_context="PSO2Tools",
     )
     use_metadata: bpy.props.BoolProperty(
         name="Use Metadata",
         default=True,
-        options={"HIDDEN"},
+        options={"HIDDEN"}, translation_context="PSO2Tools",
     )
 
     rigid: bpy.props.BoolProperty(
-        name="Rigid", description="Export as a rigid model", default=False
+        name="Rigid", description="Export as a rigid model", default=False, translation_context="PSO2Tools"
     )
 
     override_bounding_radius: bpy.props.BoolProperty(
@@ -302,7 +345,7 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
             " pose, so a model can blink out once an animation swings a limb"
             " past it. The game's own body models use -10"
         ),
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     bounding_radius: bpy.props.FloatProperty(
         name="Bounding Radius",
@@ -312,7 +355,7 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         ),
         default=export_model.GAME_BOUNDING_RADIUS,
         soft_min=-10.0,
-        soft_max=10.0,
+        soft_max=10.0, translation_context="PSO2Tools",
     )
 
     def draw(self, context):
@@ -325,6 +368,61 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
 
         is_file_browser = context.space_data.type == "FILE_BROWSER"
 
+        from . import static_aqp
+
+        if static_aqp.in_scope(context, self) and not self.repack_model_ice:
+            layout.label(text="Static map - preserve original AQP", text_ctxt="PSO2Tools", icon="MESH_GRID")
+            layout.prop(self, "game_version")
+            export_panel_include(layout, self, is_file_browser)
+            layout.prop(self, "global_scale")
+            layout.prop(self, "use_mesh_modifiers")
+            layout.prop(self, "override_bounding_radius")
+            if self.override_bounding_radius:
+                layout.prop(self, "bounding_radius")
+            box = layout.box()
+            box.use_property_split = False
+            if static_aqp.has_ice_source(context, self):
+                box.prop(self, "repack_lod_ice")
+                if self.repack_lod_ice:
+                    box.label(text="Choose a folder separate from the source ICE files.", text_ctxt="PSO2Tools", icon="INFO")
+                    box.prop(self, "share_lod_mesh")
+                    if self.share_lod_mesh:
+                        box.label(text="All distances will use the same geometry.", text_ctxt="PSO2Tools", icon="INFO")
+                    box.prop(self, "overwrite_lod_ice")
+            else:
+                box.label(text="Import a map ICE to repack LODs.", text_ctxt="PSO2Tools", icon="INFO")
+            return
+
+        from . import model_source
+
+        imported = [obj[model_source.SOURCE] for obj in static_aqp._scope(context, self)
+                    if obj.get(model_source.SOURCE)]
+        if self.repack_model_ice or (self.preserve_source and any(s.get("ice_path") for s in imported)):
+            box = layout.box()
+            box.use_property_split = False
+            box.prop(self, "repack_model_ice")
+            if self.repack_model_ice:
+                box.label(text="Choose a folder separate from the source ICE files.", text_ctxt="PSO2Tools", icon="INFO")
+                box.label(text="Only AQP files change. The original AQN and textures are kept.", text_ctxt="PSO2Tools")
+                box.prop(self, "overwrite_model_ice")
+        if imported:
+            if not self.repack_model_ice:
+                layout.prop(self, "preserve_source")
+            layout.prop(self, "model_lod")
+            if self.model_lod == "AUTO":
+                layout.prop(self, "overwrite_lod_aqp")
+            if self.preserve_source:
+                layout.label(text="Original format and skeleton", text_ctxt="PSO2Tools", icon="INFO")
+                if not self.repack_model_ice:
+                    layout.prop(self, "overwrite_aqn")
+                layout.prop(self, "ignore_applied_shape")
+                export_panel_include(layout, self, is_file_browser)
+                layout.prop(self, "global_scale")
+                layout.prop(self, "use_mesh_modifiers")
+                layout.prop(self, "override_bounding_radius")
+                if self.override_bounding_radius:
+                    layout.prop(self, "bounding_radius")
+                return
         export_panel_main(layout, self)
         export_panel_include(layout, self, is_file_browser)
         export_panel_transform(layout, self)
@@ -360,21 +458,12 @@ class PSO2_OT_ExportAqp(bpy.types.Operator, ExportHelper):  # type: ignore
         )
         options["global_matrix"] = global_matrix
 
-        from . import bake_rest
-
-        target = import_aqm._find_target_armature(context)
-        armature = target if self.ignore_pose else None
-        unbaked = target if self.ignore_applied_shape else None
-
-        with bake_rest.pose_suspended(armature), bake_rest.bake_suspended(unbaked):
-            return export_model.export(
-                self,
-                context,
-                path,
-                is_ngs=self.game_version == "NGS",
-                overwrite_aqn=self.overwrite_aqn,
-                options=options,
-            )
+        options["ignore_pose"] = self.ignore_pose
+        options["ignore_applied_shape"] = self.ignore_applied_shape
+        return export_model.export(
+            self, context, path, is_ngs=self.game_version == "NGS",
+            overwrite_aqn=self.overwrite_aqn, options=options,
+        )
 
 
 def export_panel_main(layout: bpy.types.UILayout, operator):
@@ -389,7 +478,7 @@ def export_panel_include(layout: bpy.types.UILayout, operator, is_file_browser: 
         return
 
     header, body = layout.panel("PSO2_export_include", default_closed=False)
-    header.label(text="Include")
+    header.label(text="Include", text_ctxt="PSO2Tools")
     if body:
         sublayout = body.column(heading="Limit to")
         sublayout.prop(operator, "use_selection")
@@ -399,7 +488,7 @@ def export_panel_include(layout: bpy.types.UILayout, operator, is_file_browser: 
 
 def export_panel_transform(layout: bpy.types.UILayout, operator):
     header, body = layout.panel("PSO2_export_transform", default_closed=True)
-    header.label(text="Transform")
+    header.label(text="Transform", text_ctxt="PSO2Tools")
     if body:
         body.prop(operator, "global_scale")
         body.prop(operator, "apply_scale_options")
@@ -416,7 +505,7 @@ def export_panel_transform(layout: bpy.types.UILayout, operator):
 
 def export_panel_geometry(layout: bpy.types.UILayout, operator):
     header, body = layout.panel("PSO2_export_geometry", default_closed=False)
-    header.label(text="Geometry")
+    header.label(text="Geometry", text_ctxt="PSO2Tools")
     if body:
         body.prop(operator, "mesh_smooth_type")
         body.prop(operator, "use_subsurf")
@@ -436,7 +525,7 @@ def export_panel_geometry(layout: bpy.types.UILayout, operator):
 
 def export_panel_armature(layout: bpy.types.UILayout, operator):
     header, body = layout.panel("PSO2_export_armature", default_closed=True)
-    header.label(text="Armature")
+    header.label(text="Armature", text_ctxt="PSO2Tools")
     if body:
         body.prop(operator, "primary_bone_axis")
         body.prop(operator, "secondary_bone_axis")
@@ -450,7 +539,7 @@ def export_panel_animation(layout: bpy.types.UILayout, operator):
     header, body = layout.panel("PSO2_export_bake_animation", default_closed=True)
     header.use_property_split = False
     header.prop(operator, "bake_anim", text="")
-    header.label(text="Animation")
+    header.label(text="Animation", text_ctxt="PSO2Tools")
     if body:
         body.enabled = operator.bake_anim
         body.prop(operator, "bake_anim_use_all_bones")

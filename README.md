@@ -56,6 +56,20 @@ Reported inward pupil alignment is still under investigation; this release does 
 
 **Files > Export > PSO2 AQP (.aqp)** exports the model back to an `.aqp` file.
 
+Reimport the original AQP or ICE to enable **Preserve original AQP**. The default export keeps the native Classic or NGS layout, triangle strips, repeated faces, materials, skin weights and original AQN. It supports vertex movement and edits to existing UVs that keep the same seams. Select all meshes of one model and enable **Selected Objects** when working with several accessories. The exporter checks its staged files before replacing any output.
+
+For separate LOD files in a single ICE, **Model LOD** can export all included levels as separate files or just one. **Overwrite additional LOD files** protects the sibling paths by default. For an AQP containing multiple models, choose **LOD inside AQP** on import. **Each included LOD** saves the edited level in the original package while preserving the other levels. Choose the matching level number on export to extract just that level from a combined base AQP.
+
+For topology, rig, weight or material changes, disable **Preserve original AQP** and select **Classic** or **NGS** to rebuild. This creates a new single-model layout for each exported file. Rebuilds cannot recover duplicate faces lost on import or retain unseen internal levels. The AQN overwrite option is independent of AQP replacement. An incompatible existing skeleton blocks the export.
+
+For accessories, clothing and other player models, import the original archive with **PSO2 ICE Archive**. In **Export AQP**, keep **Preserve original AQP** enabled and select **Repack original ICE**. Save to a different folder. The exporter writes your AQP and a copy of the ICE with its original filename, including extensionless hashes. It replaces only the exported AQP members. The original AQN, textures, physics and animations stay inside the ICE. No separate AQN is written.
+
+Choose **Model LOD** to limit which separate AQP members are updated. When repacking, an embedded LOD always stays inside its complete AQP. The exporter checks the original ICE against its import hash, verifies all members after packing and saves the files together. Enable **Overwrite previous ICE exports** to replace a prior output. Reimport the source ICE after an update, or for scenes created before this option was available. Skeleton changes requiring a new AQN need a separate model export.
+
+For a static NGS map, import one of the three original LOD ICE files with **PSO2 ICE Archive**. Keep all three originals in place with their original hashes or `ob_XXXX_XXXX_l1.ice` through `_l3.ice` names. Read-only sources work. Enable **Repack LOD 1-3 ICE files** in the AQP exporter and choose a separate writable folder. The exporter writes one AQP and three ICEs and verifies each archive before replacing any previous output.
+
+If the original LODs use different geometry, enable **Use this mesh for all LODs** to use the edited model at every distance. This can increase the amount of geometry drawn at a distance. The exporter checks compatibility and keeps the original internal model name for each level. AQN, TXL and texture files stay in their respective archives. **Overwrite previous ICE exports** only applies to the output folder.
+
 By default, this will only write a matching `.aqn` file if it does not already exist. Check **Overwrite .aqn** to overwrite any existing file.
 
 **Ignore Pose** is on by default and exports the skeleton as the model import left it. Without it, a body shape or animation frame sitting in the pose is written into the model, and since the file comes out the same size either way there is nothing to notice. It does nothing unless a character file has been applied, so plain model round trips are unaffected.
