@@ -47,7 +47,7 @@ def color_property(color: ColorId, description: str):
         min=0,
         max=1,
         subtype="COLOR",
-        size=4,
+        size=4, translation_context="PSO2Tools",
     )
 
 
@@ -58,19 +58,19 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
     pso2_data_path: bpy.props.StringProperty(
         name="Path to pso2_bin/data",
         subtype="DIR_PATH",
-        default=_get_default_data_path(),
+        default=_get_default_data_path(), translation_context="PSO2Tools",
     )
 
     debug: bpy.props.BoolProperty(
         name="Debug logging",
         description="Print debug info to the console",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
 
     hide_armature: bpy.props.BoolProperty(
         name="Hide armature on import",
         description="Automatically hide the armature for imported models",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
 
     outer_color_1: color_property(ColorId.OUTER1, "Primary outerwear color")
@@ -95,7 +95,7 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
     hair_color_2: color_property(ColorId.HAIR2, "Secondary hair color")
 
     default_muscularity: bpy.props.FloatProperty(
-        name="Default Muscularity", min=0, max=1, default=0.5
+        name="Default Muscularity", min=0, max=1, default=0.5, translation_context="PSO2Tools"
     )
 
     # Workaround for a bug: Python must keep a reference to any dynamic enum item
@@ -122,13 +122,13 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
     default_skin_t1: bpy.props.EnumProperty(
         name="Default T1 Skin Texture",
         description="Skin texture to load for T1 models (update object database to show all values)",
-        items=_get_skin_t1_enum_items,
+        items=_get_skin_t1_enum_items, translation_context="PSO2Tools",
     )
 
     default_skin_t2: bpy.props.EnumProperty(
         name="Default T2 Skin Texture",
         description="Skin texture to load for T2 models (update object database to show all values)",
-        items=_get_skin_t2_enum_items,
+        items=_get_skin_t2_enum_items, translation_context="PSO2Tools",
     )
 
     def _handle_database_update(self, context: bpy.types.Context):
@@ -144,7 +144,7 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
             ("ALPHA", "Alphabetical", "Sort by name", "SORTALPHA", 0),
             ("ID", "ID", "Sort by item ID", "FILE", 1),
             ("LEG_LENGTH", "Leg length", "Sort by leg length", "MOD_LENGTH", 2),
-        ],
+        ], translation_context="PSO2Tools",
     )
 
     model_search_categories: bpy.props.EnumProperty(
@@ -185,7 +185,7 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
             "cast_arms",
             "cast_body",
             "cast_legs",
-        },  # type: ignore
+        }, translation_context="PSO2Tools",  # type: ignore
     )
 
     model_search_versions: bpy.props.EnumProperty(
@@ -196,7 +196,7 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
             ("CLASSIC", "Classic", "Classic", "", 1 << 1),
         ],
         description="Filter by game version",
-        default={"NGS"},  # type: ignore
+        default={"NGS"}, translation_context="PSO2Tools",  # type: ignore
     )
 
     model_search_body_types: bpy.props.EnumProperty(
@@ -207,13 +207,13 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
             ("T2", "T2", "T2 (female)", "", 1 << 1),
             ("NONE", "None", "Genderless", "", 1 << 2),
         ],
-        default={"T1", "T2"},  # type: ignore
+        default={"T1", "T2"}, translation_context="PSO2Tools",  # type: ignore
     )
 
     show_advanced: bpy.props.BoolProperty(
         name="Advanced Options",
         description="Show advanced import options",
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
 
     def __init__(self, *args, **kwargs):
@@ -245,7 +245,7 @@ class Pso2ToolsPreferences(bpy.types.AddonPreferences):
 
         box = layout.box()
         box.use_property_split = False
-        box.label(text="Import Colors", icon="COLOR")
+        box.label(text="Import Colors", icon="COLOR", text_ctxt="PSO2Tools")
         grid = box.grid_flow(columns=3)
 
         for channel in COLOR_CHANNELS.values():

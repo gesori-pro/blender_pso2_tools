@@ -36,7 +36,9 @@ If an NGS model uses skin textures, they will automatically be imported. You can
 
 The proportions the game applies to an outfit depend on the outfit itself, so the result matches what you see in game rather than a generic body.
 
-Color-variant outfit IDs are resolved to their CMX base models when there is no exact model entry. Empty outfit slots are skipped, and linked outerwear is looked up in the outerwear catalog. **Include Accessories** is experimental and off by default; attachment placement has not been verified in game.
+Color-variant outfit IDs are resolved to their CMX base models when there is no exact model entry. Empty outfit slots are skipped, and linked outerwear is looked up in the outerwear catalog.
+
+**File > Import > PSO2 Character - Full, with face (.fnp)** loads the saved accessories by default. Clear **Accessories** to skip them. The import report shows how many occupied slots produced models. Effects without a mesh can be skipped, and placement is still experimental. **Body / Outfit** includes both body paints and innerwear in the saved layer order.
 
 **Files > Import > PSO2 AQM (.aqm)** loads a motion onto the imported armature as an action.
 
@@ -44,17 +46,37 @@ Shape adjusts - the extra per-outfit tweak the game applies on top of the body p
 
 ### Facial customization (static Blender poses)
 
-Select an imported NGS **face armature**, or a mesh bound to it, and open **Scene > PSO2 Face Customization > Load Face Customization**. Load the matching character file, then select an expression preset and edit the face-motion blend weights. The 51 controls include separate left/right mouth corners, mouth shapes A/I/U/E/O, eyes, brows, nose, and tongue, plus lip opening, mouth-corner position/shape, upper/lower lip shape and ratio, teeth/jaw, eyelash angle/length, and eye shadow. Fields absent from an older file, or without deformation data in the selected face type's motion, are disabled.
+Import the full character with **Body Proportions** enabled. Select its NGS face rig or a mesh bound to it and open **Scene > PSO2 Face Customization**. The saved expression is ready to edit. For a standalone face, use **Load Face Customization** with a matching character file. A fresh full import also sets up the matching teeth and shared-bone eyelash accessories.
 
-The editor reads that face type's own `pl_fm_<id>.ice` from the configured game data. Each edit is rebuilt from a saved baseline; **Neutral Sliders** clears the current preset's weights, and **Restore Previous Face** restores the pose from before loading. Only the selected rig is edited. Original vertex weights, mesh geometry, rest poses and actions are preserved.
+The full importer uses the NGS part's own `_fig.aqm` for ears, horns and bangs with **Body Proportions** enabled. Parts without matching keys keep their original shape. If a hair archive also contains distance models, the character uses the full model. You can still import all versions separately. Left and right eyes and tears follow the saved eye choices. **Colours** includes skin gloss and eyebrow density.
 
-This is a static pose editor, not a facial-animation or character-file exporter. An active action/NLA is rejected. Separate teeth/hair rigs are not rebound; teeth controls only affect matching bones on the selected face rig. Pupil shape and animated lip-sync strength are not implemented. Offline Blender deformation checks do not establish full live-game visual equivalence.
+Each full import groups its own collision sources for hair and clothing. Import each character separately to keep the physics previews independent. Older scenes and standalone parts still use scene-wide lookup.
 
-Reported inward pupil alignment is still under investigation; this release does not include an eye-alignment fix.
+The editor resolves shared motions through the game's FACE and FCMN records. It reads 10 presets in V10-V15 and 11 in V16. Up to 55 controls include face proportions, separate left and right expressions, vowels, tongue, lips, teeth, jaw, lashes, eye shadow, common eye size and per-expression iris size. Missing fields are hidden. Unsupported motion controls are disabled, and a range beside a slider indicates that only one direction has an endpoint.
+
+V16 **Pupil Shape** adjusts the two eye texture axes around the iris centre. **Lip Sync Strength** controls the blend toward the sound selected in **Vowel Preview**. The preview starts off and leaves the saved mouth pose intact. It does not read audio. Restoring or resetting the expression stops the preview.
+
+**Restore Saved Expression** restores the current preset without losing common adjustments. **Neutral Sliders** zeros editable weights on that preset and common sliders. **Restore Previous Face** returns to the pre-load pose and eye mapping. On imported single-user face rigs, connected joints with translation keys may be unlocked without changing the rest transforms. This static editor leaves actions and vertex weights alone and does not write character files. Use a static copy when an action or NLA track is active.
+
+The importer applies each NGS face's resting eye angle from CMX alongside the saved eye position. Expression changes recompute this angle from the original pose. To refresh a previously imported face, switch expressions and switch back. The static pose does not track the camera.
 
 ### Export
 
 **Files > Export > PSO2 AQP (.aqp)** exports the model back to an `.aqp` file.
+
+Reimport the original AQP or ICE to enable **Preserve original AQP**. The default export keeps the native Classic or NGS layout, triangle strips, repeated faces, materials, skin weights and original AQN. It supports vertex movement and edits to existing UVs that keep the same seams. Select all meshes of one model and enable **Selected Objects** when working with several accessories. The exporter checks its staged files before replacing any output.
+
+For separate LOD files in a single ICE, **Model LOD** can export all included levels as separate files or just one. **Overwrite additional LOD files** protects the sibling paths by default. For an AQP containing multiple models, choose **LOD inside AQP** on import. **Each included LOD** saves the edited level in the original package while preserving the other levels. Choose the matching level number on export to extract just that level from a combined base AQP.
+
+For topology, rig, weight or material changes, disable **Preserve original AQP** and select **Classic** or **NGS** to rebuild. This creates a new single-model layout for each exported file. Rebuilds cannot recover duplicate faces lost on import or retain unseen internal levels. The AQN overwrite option is independent of AQP replacement. An incompatible existing skeleton blocks the export.
+
+For accessories, clothing and other player models, import the original archive with **PSO2 ICE Archive**. In **Export AQP**, keep **Preserve original AQP** enabled and select **Repack original ICE**. Save to a different folder. The exporter writes your AQP and a copy of the ICE with its original filename, including extensionless hashes. It replaces only the exported AQP members. The original AQN, textures, physics and animations stay inside the ICE. No separate AQN is written.
+
+Choose **Model LOD** to limit which separate AQP members are updated. When repacking, an embedded LOD always stays inside its complete AQP. The exporter checks the original ICE against its import hash, verifies all members after packing and saves the files together. Enable **Overwrite previous ICE exports** to replace a prior output. Reimport the source ICE after an update, or for scenes created before this option was available. Skeleton changes requiring a new AQN need a separate model export.
+
+For a static NGS map, import one of the three original LOD ICE files with **PSO2 ICE Archive**. Keep all three originals in place with their original hashes or `ob_XXXX_XXXX_l1.ice` through `_l3.ice` names. Read-only sources work. Enable **Repack LOD 1-3 ICE files** in the AQP exporter and choose a separate writable folder. The exporter writes one AQP and three ICEs and verifies each archive before replacing any previous output.
+
+If the original LODs use different geometry, enable **Use this mesh for all LODs** to use the edited model at every distance. This can increase the amount of geometry drawn at a distance. The exporter checks compatibility and keeps the original internal model name for each level. AQN, TXL and texture files stay in their respective archives. **Overwrite previous ICE exports** only applies to the output folder.
 
 **Apply Shape Keys**, under **Geometry**, is on by default. It writes the
 current shape-key mix into the exported vertices. It respects partial values,
@@ -186,7 +208,7 @@ uv run scripts/build_typings.py
 
 [scripts/build_bin.py](scripts/build_bin.py) needs to be run any time the PSO2-Aqua-Library submodule is updated. Run `git submodule update --init --recursive` first. Dependencies are resolved from AML's project references by MSBuild/NuGet publish, including native runtime assets. A failed build keeps the previous `bin` intact. `bin/build-info.json` records the AML commit and DLL hashes.
 
-The AML revision currently matches [Aqua-Toolset](https://github.com/Shadowth117/Aqua-Toolset)'s `7e9f874` pin. `dotnet/AmlCompatibility.targets` applies reviewed SoulsFormats property and face-group fixes to generated build copies; the upstream submodule stays unmodified. These binaries include those compatibility fixes. See [the AML update audit](docs/aml-update-20260912.md) for API choices and validation details.
+This build uses [PSO2-Aqua-Library at 54ea0f9](https://github.com/gesori-pro/PSO2-Aqua-Library/commit/54ea0f9346a8cd4d5baee8861d35fd6e4187d593) for Classic bone palettes, triangle strips and mesh grouping. `dotnet/AmlCompatibility.targets` applies the SoulsFormats and sparse face-group fixes to generated build copies. See [the AML update audit](docs/aml-update-20260912.md) for background.
 
 [scripts/build_typings.py](scripts/build_typings.py) does not need to be run for the add-on to function, but it generates typings that can be helpful when editing in an IDE.
 

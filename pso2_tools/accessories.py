@@ -35,8 +35,8 @@ from pathlib import Path
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from .accessory_fig import match_name
 from . import aqm, charfile, ice, import_model, objects
+from .accessory_fig import CENTRES, match_name, sample as _sample
 from .colors import ColorId, ColorMapping
 from .debug import debug_print
 
@@ -61,9 +61,9 @@ _SCALE = 3
 # The middle frame of each slider's stretch in an accessory's _fig.aqm, in
 # the file's slider order.
 _SLIDER_FRAMES = {
-    _POSITION: (2, 6, 10),
-    _ROTATION: (14, 18, 22),
-    _SCALE: (26, 30, 34),
+    _POSITION: CENTRES[0],
+    _ROTATION: CENTRES[1],
+    _SCALE: CENTRES[2],
 }
 
 # Which end of the stretch +127 reaches. Taken as the frame before the
@@ -259,25 +259,6 @@ def adjust_motion(obj: objects.CmxAccessory, data_path: Path) -> aqm.AqmMotion |
     return None
 
 
-def _sample(key_set: aqm.AqmKeySet, frame: float, rotation: bool):
-    frames = key_set.frames()
-    values = key_set.vec4_keys
-    if len(values) == 1 or frame <= frames[0]:
-        return values[0]
-    for i in range(1, len(values)):
-        if frame <= frames[i]:
-            start, end = frames[i - 1], frames[i]
-            t = (frame - start) / (end - start) if end > start else 0.0
-            a, b = values[i - 1], values[i]
-            if rotation:
-                qa = Quaternion((a[3], a[0], a[1], a[2]))
-                qb = Quaternion((b[3], b[0], b[1], b[2]))
-                q = qa.slerp(qb, t)
-                return (q.x, q.y, q.z, q.w)
-            return tuple(x + (y - x) * t for x, y in zip(a, b, strict=True))
-    return values[-1]
-
-
 def _quaternion(value) -> Quaternion:
     return Quaternion((value[3], value[0], value[1], value[2]))
 
@@ -400,6 +381,7 @@ def place(
     accessory: Placed,
     pairs: tuple[tuple[str, str], ...],
     character: dict[str, tuple[bpy.types.Object, bpy.types.PoseBone]],
+    bind_world: dict[bpy.types.Object, Matrix] | None = None,
 ) -> list[str]:
     """Pose one accessory onto the character. Returns what could not be done."""
     problems: list[str] = []
@@ -418,7 +400,8 @@ def place(
     # "all" (77 records, nails and eyelash pieces) hangs every node that
     # shares a character bone's name - r_finger_43, eyelid_l_01 - on that
     # bone, and leaves the root with the character.
-    if any(bone == "all" for bone, _ in pairs):
+    follow_all = any(bone == "all" for bone, _ in pairs)
+    if follow_all:
         pairs = tuple(
             (_base(pose_bone.name), _base(pose_bone.name))
             for pose_bone in armature.pose.bones
@@ -444,7 +427,15 @@ def place(
         # default bone, and follows whichever bone now carries it.
         node_rest = _game_matrix(armature, pose_bone.bone.matrix_local)
         if default is not None:
-            default_rest = _game_matrix(default[0], default[1].bone.matrix_local)
+            if follow_all and bind_world and default[0] in bind_world:
+                # Head placement moved the face object after import. Its current
+                # world transform would cancel that translation on the lashes.
+                default_rest = (
+                    _FROM_BLENDER @ bind_world[default[0]]
+                    @ default[1].bone.matrix_local @ _BONE_AXES
+                )
+            else:
+                default_rest = _game_matrix(default[0], default[1].bone.matrix_local)
             offset = default_rest.inverted() @ node_rest
         else:
             offset = Matrix.Identity(4)

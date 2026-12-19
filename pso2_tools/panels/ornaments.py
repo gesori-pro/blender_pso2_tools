@@ -94,7 +94,7 @@ def draw_toggle(
         return
 
     row = layout.row(align=True)
-    row.label(text=label)
+    row.label(text=label, text_ctxt="PSO2Tools")
     row.operator(show.bl_idname, depress=show.is_depressed())
     row.operator(hide.bl_idname, depress=hide.is_depressed())
 

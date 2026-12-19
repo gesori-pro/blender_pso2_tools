@@ -306,6 +306,145 @@ def find_texture(*parts: str, images: Iterable[bpy.types.Image] | None = None):
     return None
 
 
+def body_skin_material(mat: bpy.types.Material) -> Material | None:
+    """Only body shader 1102: never reinterpret face, clothing or decal UVs."""
+    match = FBX_MATERIAL_RE.fullmatch(mat.name)
+    if not match or match['shaders'].split(',') != ['1102p', '1102']:
+        return None
+    if match['special_type'] != 'rbd_sk':
+        return None
+    from . import scene_props
+
+    return Material(
+        shaders=['1102p', '1102'], name=match['name'], special_type='rbd_sk',
+        blend_type=match['blend_type'], two_sided=int(match['two_sided'] or 0),
+        alpha_cutoff=int(mat.get(scene_props.ALPHA_THRESHOLD,
+                                int(match['alpha_cutoff'] or 0))),
+    )
+
+
+def selected_body_skin_slots(objects):
+    """Object slots, not mesh datablocks: shared meshes must stay isolated."""
+    return [(obj, index, slot.material)
+            for obj in objects if obj.type == 'MESH' and obj.is_editable
+            for index, slot in enumerate(obj.material_slots)
+            if slot.material and body_skin_material(slot.material)]
+
+
+def skin_material_issues(mat: bpy.types.Material) -> list[str]:
+    """Read-only diagnostics. Messages are source strings for translation."""
+    from .translations import report as tr
+
+    if not body_skin_material(mat):
+        return []
+    nodes = mat.node_tree.nodes if mat.use_nodes and mat.node_tree else []
+    issues = []
+    if not any(n.bl_idname == 'ShaderNodePso2NgsSkin' for n in nodes):
+        issues.append(tr('PSO2 skin shader is missing or has been replaced'))
+    for node in nodes:
+        if (node.type == 'BSDF_PRINCIPLED' and not node.inputs['Metallic'].is_linked
+                and node.inputs['Metallic'].default_value >= 0.99):
+            issues.append(tr('Skin Metallic is set to 1'))
+            break
+    for name in ('Diffuse', 'Color Mask', 'Normal Map', 'Multi Map',
+                 'Diffuse Muscle', 'Color Mask Muscle', 'Normal Map Muscle', 'Multi Map Muscle'):
+        node = next((n for n in nodes if n.name == name and n.type == 'TEX_IMAGE'), None)
+        if node is None or node.image is None or not all(node.image.size):
+            issues.append(tr('Missing skin texture: {name}').format(name=name))
+        elif not node.image.packed_file:
+            issues.append(tr('Skin texture is external: {name}').format(name=node.image.name))
+        elif not any(socket.is_linked for socket in node.outputs):
+            issues.append(tr('Skin texture is disconnected: {name}').format(name=name))
+    return issues
+
+
+def repair_body_skin(context, objects, filepath):
+    """Rebuild copies, then switch only selected object slots after validation.
+
+    ICE parsing and image loading reuse the importer. No geometry or source
+    material is edited. A failed build cannot leave half-rebuilt materials.
+    """
+    from pathlib import Path
+
+    from . import ice, import_model, shaders, transparency
+    from .translations import report as tr
+
+    slots = selected_body_skin_slots(objects)
+    if not slots:
+        raise ValueError(tr('Select a mesh with an NGS body skin material (1102)'))
+    archive = ice.IceFile.load(filepath)
+    pattern = re.compile(r'^pl_rbd_(\d+)_sk_([dmns])\.dds$', re.IGNORECASE)
+    sets = {}
+    for entry in archive.get_files():
+        if match := pattern.fullmatch(entry.name):
+            bucket = sets.setdefault(int(match[1]), {})
+            if match[2].lower() in bucket:
+                raise ValueError(tr('Duplicate skin textures in ICE'))
+            bucket[match[2].lower()] = entry
+    ids = sorted(sets)
+    if (len(ids) not in (1, 2) or any(set(sets[i]) != set('dmns') for i in ids)
+            or (len(ids) == 2 and (ids[0] % 2 or ids[1] != ids[0] + 1))):
+        raise ValueError(tr('Choose an ICE with one complete skin set or a base/muscle pair (d, m, n, s)'))
+
+    staged = {}
+    before_images = set(bpy.data.images)
+    try:
+        textures = []
+        for skin_id in ids:
+            tex = TextureSet()
+            for kind, entry in sets[skin_id].items():
+                image = import_model.import_data_image(entry)
+                if not all(image.size) or not image.packed_file:
+                    raise ValueError(tr('Skin texture could not be loaded and packed'))
+                setattr(tex, {'d': 'diffuse', 'm': 'mask', 'n': 'normal', 's': 'multi'}[kind], image)
+            textures.append(tex)
+        for original in dict.fromkeys(mat for _, _, mat in slots):
+            data = body_skin_material(original)
+            assert data is not None
+            # Keep the actual render factors where the original importer saved them.
+            factors = original.get(transparency.SOURCE_FACTORS)
+            if factors is not None and len(factors) == 2:
+                data.source_alpha, data.dest_alpha = map(int, factors)
+            inner = TextureSet()
+            if original.node_tree:
+                for name, kind in _INNERWEAR_SLOTS.items():
+                    node = original.node_tree.nodes.get(name)
+                    if node and node.type == 'TEX_IMAGE' and node.image:
+                        if not all(node.image.size):
+                            raise ValueError(tr('Existing innerwear texture is missing; restore it before repairing skin'))
+                        setattr(inner, {'d': 'diffuse', 'm': 'mask', 's': 'multi',
+                                        'n': 'normal', 'l': 'layer'}[kind], node.image)
+            copy = original.copy()
+            copy.use_fake_user = False
+            staged[original] = copy
+            # Copies must not carry drivers targeting the old material's sockets.
+            if copy.node_tree:
+                copy.node_tree.animation_data_clear()
+            shaders.build_material(context, copy, shaders.types.ShaderData(
+                material=data, textures=MaterialTextures(
+                    skin_0=textures[0], skin_1=textures[-1], inner=inner)))
+            copy['pso2_skin_repair_source'] = str(Path(filepath))
+            copy['pso2_skin_repair_original'] = original.name
+            if skin_material_issues(copy):
+                raise ValueError(tr('Rebuilt skin material did not pass validation'))
+    except Exception:
+        for copy in staged.values():
+            bpy.data.materials.remove(copy)
+        for image in set(bpy.data.images) - before_images:
+            if image.users == 0:
+                bpy.data.images.remove(image)
+        raise
+
+    # All expensive/fallible work is complete before changing any assignments.
+    for original in staged:
+        original.use_fake_user = True
+    for obj, index, original in slots:
+        slot = obj.material_slots[index]
+        slot.link = 'OBJECT'
+        slot.material = staged[original]
+    return staged
+
+
 # The texture nodes a skin material reserves for innerwear, by the names the
 # shader builders give them, and the name part that fills each one.
 _INNERWEAR_SLOTS = {

@@ -34,14 +34,21 @@ from . import (
     operators,
     scene_props,
     shape_sliders,
+    translations,
 )
 
-# Imported for the side effect of registering their operators: they have no
-# menu entry, so nothing else in this module refers to them.
+# Import the feature modules so their operators and panels are registered.
 from . import bake_rest as bake_rest
 from . import accessory_fig as accessory_fig
 from . import bake_textures as bake_textures
 from . import game_scene as game_scene
+from . import game_skinning as game_skinning
+from . import native_skinning as native_skinning
+from . import live_skinning as live_skinning
+from . import cloth_auto as cloth_auto
+from . import cloth_colliders as cloth_colliders
+from . import transparency as transparency
+from . import bone_pipeline as bone_pipeline
 from . import import_character as import_character
 from . import import_shape_adjust as import_shape_adjust
 from . import reloader as reloader
@@ -56,6 +63,8 @@ from .paths import ADDON_PATH
 def register():
     dotnet.load()
 
+    translations.register()
+
     classes.bpy_register()
     bpy.types.TOPBAR_MT_file_import.prepend(menu_func_import)
     bpy.types.TOPBAR_MT_file_export.prepend(menu_func_export)
@@ -65,9 +74,13 @@ def register():
     scene_props.add_custom_properties()
     face_controls.add_properties()
     shape_sliders.add_scene_property()
+    live_skinning.register_handlers()
+    cloth_colliders.register_handlers()
 
 
 def unregister():
+    cloth_colliders.unregister_handlers()
+    live_skinning.unregister_handlers()
     # TODO: unload pythonnet when the extension is disabled.
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.types.TOPBAR_MT_file_export.remove(menu_func_export)
@@ -75,27 +88,28 @@ def unregister():
     bpy.types.VIEW3D_MT_pose.remove(accessory_fig.menu_func_pose)
     face_controls.remove_properties()
     classes.bpy_unregister()
+    translations.unregister()
 
 
 def menu_func_import(self: bpy.types.Operator, context: bpy.types.Context):
     assert self.layout is not None
 
     self.layout.operator(
-        import_search.PSO2_OT_ModelSearch.bl_idname, text="PSO2 Model Search"
+        import_search.PSO2_OT_ModelSearch.bl_idname, text="PSO2 Model Search", text_ctxt="PSO2Tools"
     )
-    self.layout.operator(import_aqp.PSO2_OT_ImportAqp.bl_idname, text="PSO2 AQP (.aqp)")
+    self.layout.operator(import_aqp.PSO2_OT_ImportAqp.bl_idname, text="PSO2 AQP (.aqp)", text_ctxt="PSO2Tools")
     self.layout.operator(
-        import_ice.PSO2_OT_ImportIce.bl_idname, text="PSO2 ICE Archive"
+        import_ice.PSO2_OT_ImportIce.bl_idname, text="PSO2 ICE Archive", text_ctxt="PSO2Tools"
     )
-    self.layout.operator(import_aqm.PSO2_OT_ImportAqm.bl_idname, text="PSO2 AQM (.aqm)")
+    self.layout.operator(import_aqm.PSO2_OT_ImportAqm.bl_idname, text="PSO2 AQM (.aqm)", text_ctxt="PSO2Tools")
     self.layout.operator(
         import_fnp.PSO2_OT_ImportFnp.bl_idname,
         # every body type: (male/female) x (human/newman/cast/deuman)
-        text="PSO2 Character (.fnp/.mhp/...)",
+        text="PSO2 Character (.fnp/.mhp/...)", text_ctxt="PSO2Tools",
     )
     self.layout.operator(
         import_character.PSO2_OT_ImportCharacter.bl_idname,
-        text="PSO2 Character - Full, with face (.fnp)",
+        text="PSO2 Character - Full, with face (.fnp)", text_ctxt="PSO2Tools",
     )
     # Shape adjusts are reached from Scene > PSO2 Appearance > Shape Adjust,
     # where the sliders and the rest-pose bake live. The operator stays
@@ -106,11 +120,11 @@ def menu_func_import(self: bpy.types.Operator, context: bpy.types.Context):
 def menu_func_export(self: bpy.types.Operator, context: bpy.types.Context):
     assert self.layout is not None
 
-    self.layout.operator(export_aqp.PSO2_OT_ExportAqp.bl_idname, text="PSO2 AQP (.aqp)")
-    self.layout.operator(export_aqm.PSO2_OT_ExportAqm.bl_idname, text="PSO2 AQM (.aqm)")
+    self.layout.operator(export_aqp.PSO2_OT_ExportAqp.bl_idname, text="PSO2 AQP (.aqp)", text_ctxt="PSO2Tools")
+    self.layout.operator(export_aqm.PSO2_OT_ExportAqm.bl_idname, text="PSO2 AQM (.aqm)", text_ctxt="PSO2Tools")
     self.layout.operator(
         shape_sliders.PSO2_OT_ExportShapeAdjust.bl_idname,
-        text="PSO2 Shape Adjust (_sa.aqm)",
+        text="PSO2 Shape Adjust (_sa.aqm)", text_ctxt="PSO2Tools",
     )
     self.layout.separator()
 

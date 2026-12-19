@@ -103,6 +103,16 @@ class ShapeKeyExportTests(unittest.TestCase):
             self.assertCoordinates(coordinates(self.obj.data.vertices), expected)
         self.assertEqual(state(self.obj), before)
 
+    def test_basis_export_ignores_pinned_key_and_restores_mesh(self):
+        self.obj.show_only_shape_key = True
+        before = state(self.obj)
+        basis = coordinates(self.obj.data.shape_keys.reference_key.data)
+        self.assertNotEqual(self.evaluated(), basis)
+        with export_shape_keys.applied(bpy.context, [self.obj], use_mix=False):
+            self.assertIsNone(self.obj.data.shape_keys)
+            self.assertCoordinates(self.evaluated(), basis)
+        self.assertEqual(state(self.obj), before)
+
     def test_partial_relative_mix_and_muted_key(self):
         other = self.obj.shape_key_add(name="Second key")
         other.data[0].co.y = 2

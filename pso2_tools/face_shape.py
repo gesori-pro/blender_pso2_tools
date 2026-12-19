@@ -1,7 +1,7 @@
 """Pose an imported face to the character file's face-shape sliders.
 
-A face model does not ship one shape: it ships a motion of its own,
-`pl_rfm_<faceId>_00.aqm` inside `pl_fm_<faceId>.ice`, whose frames are the
+A face model references a shape motion through CMX, sometimes shared,
+`pl_rfm_<motionId>_00.aqm` inside `pl_fm_<motionId>.ice`, whose frames are the
 slider extremes. Frame 0 is the neutral face and each slider owns a pair of
 frames - eye shape at 34 and 36, mouth at 66 to 76, and so on - which the
 game blends between exactly the way the body proportions work:
@@ -22,9 +22,14 @@ is faceShapeVerts, and its two nose groups are swapped - so the mapping
 below is the corrected one.
 """
 
+import math
+import struct
+from functools import lru_cache
+from typing import NamedTuple
+
 from mathutils import Matrix, Quaternion, Vector
 
-from . import aqm, ice, import_aqm, import_model, objects
+from . import aqm, ice, import_model, objects
 from .debug import debug_print
 from .preferences import get_preferences
 
@@ -58,7 +63,8 @@ _FACE_SLIDERS: tuple[tuple[str, int | None, int], ...] = (
     ("baseFIGR.mouthVerts.Y", 70, 72),
     ("baseFIGR.mouthVerts.Z", 74, 76),
     ("eyeHorizontalPosition", 82, 84),
-    # 86-92 hold no keys at all: the eye-size slider moves nothing in game.
+    # Some rigs key eye rotation/iris scales at 86-92. The measured
+    # eye-size and expression iris-size controls use UV transforms.
     ("<expr>.leftEyebrowVertical", 94, 96),
     ("<expr>.leftMouthVertical", 98, 100),
     ("<expr>.rightEyebrowVertical", 102, 104),
@@ -77,7 +83,7 @@ _FACE_SLIDERS: tuple[tuple[str, int | None, int], ...] = (
     ("ngsSLID.mouthVertical", 146, 148),
     ("ngsSLID.eyebrowHoriz", 150, 152),
     ("ngsSLID.irisVertical", 154, 156),
-    # Named only in V16 files, where they sit one level down the expression.
+    # V11 onwards. V16 nests the first 18 fields one level deeper.
     ("<expr>.tongueVertical", 158, 160),
     ("<expr>.tongueHorizontal", 162, 164),
 )
@@ -87,7 +93,7 @@ _FACE_SLIDERS: tuple[tuple[str, int | None, int], ...] = (
 # frames between the old, even-numbered controls, not new frames after 164.
 # Verified offline against face motions 100070, 200090, 200120 and 200130.
 # Borg12 (pupil shape, 165/167) and Borg13 (lip-sync strength, 169/171) have
-# no corresponding transform keys in these motions and are not exposed here.
+# no transform keys. They drive eye UVs and the vowel preview respectively.
 BORG_SLIDERS: tuple[tuple[str, int, int], ...] = (
     ("<expr>.mouthOpenClose", 117, 119),
     ("<expr>.mouthCornerPosition", 121, 123),
@@ -104,17 +110,14 @@ BORG_SLIDERS: tuple[tuple[str, int, int], ...] = (
 )
 _FACE_SLIDERS += BORG_SLIDERS
 
-# The expression the face rests in. The file carries ten presets; this is
+# The expression the face rests in. The file carries ten or eleven presets. This is
 # the one the character creator shows when nothing else is playing.
 DEFAULT_EXPRESSION = "faceNatural"
 
 # Slider edits reuse the parsed motion, but an ICE replacement invalidates it.
 _MOTION_CACHE: dict[tuple[str, int, int], aqm.AqmMotion] = {}
 
-# The presets a character file carries, in the order it stores them. V10 named
-# the last three "unused"; V16 turned them into the three custom slots, and the
-# blend only needs whichever name the file actually has, so both spellings are
-# tried when a preset is looked up.
+# V10-V15 call the last two presets "unused". V16 adds a third custom slot.
 EXPRESSIONS: tuple[tuple[str, str], ...] = (
     ("faceNatural", "Natural"),
     ("faceSmile", "Smile"),
@@ -135,7 +138,6 @@ EXPRESSIONS: tuple[tuple[str, str], ...] = (
 _EXPRESSION_ALIASES = {
     "faceCustom1": "faceUnused1",
     "faceCustom2": "faceUnused2",
-    "faceCustom3": "faceUnused3",
 }
 
 
@@ -165,10 +167,68 @@ def slider(char, field: str, expression: str) -> int | None:
     return None
 
 
-def _load_motion(context, face_id: int) -> aqm.AqmMotion | None:
-    """The face's own shape motion, or None when it is not in the game data."""
+class FaceMotionRef(NamedTuple):
+    model: str
+    motion_id: int
+    animation: str
+    eye_yaw: float = 0.0
+
+
+def _eye_yaw(raw: int) -> float:
+    """FACE2Split stores the outward angle per eye as float bits in AML.
+
+    On 100070 the two eye meshes in the creator capture differ from the
+    AQM-only pose by +/-8 degrees after aligning the surrounding face.
+    The shared motion does not carry this face-specific resting angle.
+    """
+    angle = struct.unpack("<f", struct.pack("<i", raw))[0]
+    return angle if 0.0 < angle <= math.radians(45) else 0.0
+
+
+@lru_cache(maxsize=3)
+def _motion_refs(bin_path):
+    """Resolve FACE -> FCMN once per installation. Never retain .NET objects."""
+    try:
+        from AquaModelLibrary.Data.Utility import ReferenceGenerator
+
+        cmx = ReferenceGenerator.ExtractCMX(str(bin_path))
+        motions = {
+            int(i): str(cmx.fcmnDict[i].proportionAnim or "").lower()
+            for i in cmx.fcmnDict.Keys
+        }
+        refs = {}
+        for i in cmx.faceDict.Keys:
+            if i < 100000:
+                continue
+            item = cmx.faceDict[i]
+            motion_id = int(item.face2.unkInt3)
+            eye_data = getattr(item, "face2Split", None)
+            refs[int(i)] = FaceMotionRef(
+                str(item.dataString or "").lower(),
+                motion_id,
+                motions.get(motion_id, ""),
+                _eye_yaw(int(getattr(eye_data, "unkInt6", 0))),
+            )
+        return refs
+    except Exception as error:
+        debug_print("Could not resolve face motions from CMX:", error)
+        return {}
+
+
+def motion_ref(context, face_id):
     data_path = get_preferences(context).get_pso2_data_path()
-    name = objects.CmxFileName(f"character/making_reboot/pl_fm_{face_id}.ice")
+    return _motion_refs(data_path.parent).get(face_id)
+
+
+def _load_motion(context, face_id: int) -> aqm.AqmMotion | None:
+    """Use the indexed motion or, on unindexed installs, the exact face ID."""
+    data_path = get_preferences(context).get_pso2_data_path()
+    ref = motion_ref(context, face_id)
+    motion_id = ref.motion_id if ref else face_id
+    if motion_id <= 0:
+        return None
+    animation = (ref and ref.animation) or f"pl_rfm_{motion_id}_00.aqm"
+    name = objects.CmxFileName(f"character/making_reboot/pl_fm_{motion_id}.ice")
     path = import_model._get_ice_path(name, data_path, True)
     if path is None or not path.exists():
         debug_print(f"No face-shape motion for face {face_id}")
@@ -183,7 +243,7 @@ def _load_motion(context, face_id: int) -> aqm.AqmMotion | None:
         (
             f
             for f in ice.IceFile.load(path).get_files()
-            if f.name.lower() == f"pl_rfm_{face_id}_00.aqm"
+            if f.name.lower() == animation
         ),
         None,
     )
@@ -234,95 +294,118 @@ def _changed_keys(position, rotation, scale, neutral) -> bool:
     return False
 
 
-def has_slider_motion(motion, field: str) -> bool:
-    """Whether this face has an actual deformation for a mapped control.
+# Legacy motions also key odd frames while returning from the preceding
+# slider. Those keys are unrelated to the newer expression controls.
+_BORG_BONES = {
+    frame: prefixes
+    for (_, low, high), prefixes in zip(
+        BORG_SLIDERS,
+        [
+            *(("lip_",) for _ in range(6)),
+            ("mouthsizecontrol_", "lip_"),
+            ("mouthsizecontrol_", "lip_"),
+            ("jaw", "faceline_"),
+            ("eyelash_", "eye_l_shadow", "eye_r_shadow"),
+            ("eyelash_",),
+            ("eye_l_shadow", "eye_r_shadow"),
+        ],
+        strict=True,
+    )
+    for frame in (low, high)
+}
 
-    A newer character file can still select an older face motion. A stored
-    zero or a terminal neutral key is not evidence that its control works.
-    """
-    frames = [
-        frame
-        for name, minimum, maximum in _FACE_SLIDERS
-        if name == field
-        for frame in (minimum, maximum)
-        if frame is not None
-    ]
+
+def _motion_keys(motion):
+    """Index actual transforms once for a blend or the entire control list."""
+    keys = {}
     for node in motion.nodes:
+        channels = []
+        for kind in (aqm.KEY_TYPE_POSITION, aqm.KEY_TYPE_ROTATION, aqm.KEY_TYPE_SCALE):
+            channel = node.get_key_set(kind)
+            values = {}
+            if channel:
+                for frame, value in zip(channel.frames(), channel.vec4_keys, strict=True):
+                    values.setdefault(frame, value)
+            channels.append(values)
+        positions, rotations, scales = channels
         neutral = (
-            _key_at(node, aqm.KEY_TYPE_POSITION, 0) or [0, 0, 0, 0],
-            _key_at(node, aqm.KEY_TYPE_ROTATION, 0) or [0, 0, 0, 1],
-            _key_at(node, aqm.KEY_TYPE_SCALE, 0) or [1, 1, 1, 0],
+            positions.get(0, (0, 0, 0, 0)),
+            rotations.get(0, (0, 0, 0, 1)),
+            scales.get(0, (1, 1, 1, 0)),
         )
-        for frame in frames:
-            if _changed_keys(
-                _key_at(node, aqm.KEY_TYPE_POSITION, frame),
-                _key_at(node, aqm.KEY_TYPE_ROTATION, frame),
-                _key_at(node, aqm.KEY_TYPE_SCALE, frame),
-                neutral,
-            ):
-                return True
-    return False
+        for frame in positions.keys() | rotations.keys() | scales.keys():
+            if not frame:
+                continue
+            prefixes = _BORG_BONES.get(frame)
+            if prefixes and not node.name.lower().startswith(prefixes):
+                continue
+            values = (positions.get(frame), rotations.get(frame), scales.get(frame))
+            if _changed_keys(*values, neutral):
+                keys.setdefault(frame, []).append((node.name, *values, neutral))
+
+    # A few older motions key only mouthsizecontrol_lower on 145/147
+    # while exiting the tongue pose. No extended lip frames exist there.
+    if not any(frame in keys for frame in range(117, 141, 2)):
+        for frame in (141, 143, 145, 147):
+            keys.pop(frame, None)
+    return keys
 
 
-# Frame 1 is not a slider extreme: it is a correction the game lays over
-# every character whatever the sliders say, exactly as the body's proportion
-# motion does at the same frame. It is small - 0.42mm outwards on each eye
-# socket, 0.1mm on the lip bones - but it is the difference between eyes
-# sitting where the game puts them and eyes sitting a millimetre too close
-# together.
+def available_fields(motion):
+    return set(slider_directions(motion))
+
+
+def slider_directions(motion):
+    """Mask for actual endpoints. One control can reference multiple pairs."""
+    keys = _motion_keys(motion)
+    directions = {}
+    for field, low, high in _FACE_SLIDERS:
+        mask = int(low in keys) | (int(high in keys) << 1)
+        if mask:
+            directions[field] = directions.get(field, 0) | mask
+    return directions
+
+
+def has_slider_motion(motion, field: str) -> bool:
+    return field in available_fields(motion)
+
+
+# The game applies frame 1 independently of the sliders. It includes the
+# small socket correction which a frame-0-only baseline would drop.
 _BASE_CORRECTION_FRAME = 1
 
-
-def _seed_base_correction(motion, neutral, result: dict[str, dict]) -> None:
-    """Start every node the always-on correction touches at that correction."""
-    for node in motion.nodes:
-        base_position, base_rotation, base_scale = neutral[node.name]
-        position = _key_at(node, aqm.KEY_TYPE_POSITION, _BASE_CORRECTION_FRAME)
-        rotation = _key_at(node, aqm.KEY_TYPE_ROTATION, _BASE_CORRECTION_FRAME)
-        scale = _key_at(node, aqm.KEY_TYPE_SCALE, _BASE_CORRECTION_FRAME)
-        if not _changed_keys(position, rotation, scale, neutral[node.name]):
-            continue
-
-        entry = {
-            "position": list((position or base_position)[:3]),
-            "rotation": Quaternion(
-                (
-                    (rotation or base_rotation)[3],
-                    (rotation or base_rotation)[0],
-                    (rotation or base_rotation)[1],
-                    (rotation or base_rotation)[2],
-                )
-            ),
-            "scale": list((scale or base_scale)[:3]),
-        }
-        if (
-            entry["position"] == list(base_position[:3])
-            and entry["scale"] == list(base_scale[:3])
-            and rotation is None
-        ):
-            continue
-        result[node.name] = entry
+# Part FIG motions start with the negative end of X, not a face correction.
+PART_SLIDERS = {
+    "hairPart": (("ngsSLID.hairAdjust", 1, 3),),
+    "earsPart": (
+        ("baseFIGR.ear_hornVerts.X", 1, 3),
+        ("baseFIGR.ear_hornVerts.Y", 5, 7),
+        ("baseFIGR.ear_hornVerts.Z", 9, 11),
+    ),
+    "hornPart": (("horns.X", 1, 3), ("horns.Y", 5, 7), ("horns.Z", 9, 11)),
+}
 
 
-def _blend(char, motion, expression: str) -> dict[str, dict]:
+def _neutral_target(position, rotation, scale):
+    return {
+        "position": list(position[:3]),
+        "rotation": Quaternion((rotation[3], *rotation[:3])),
+        "scale": list(scale[:3]),
+    }
+
+
+def _blend(char, motion, expression: str, *, eye_yaw: float = 0.0, sliders=None) -> dict[str, dict]:
     """Node name -> the PSO2-space transform the sliders ask for.
 
-    Only nodes some slider actually moves are returned; the rest keep
-    whatever the body proportion pass left on them, which is where the head's
-    own size lives.
+    Only return nodes affected by sliders or static face corrections. The
+    remaining nodes retain the body proportions, including the head size.
     """
-    neutral = {}
-    for node in motion.nodes:
-        neutral[node.name] = (
-            _key_at(node, aqm.KEY_TYPE_POSITION, 0) or [0.0, 0.0, 0.0, 0.0],
-            _key_at(node, aqm.KEY_TYPE_ROTATION, 0) or [0.0, 0.0, 0.0, 1.0],
-            _key_at(node, aqm.KEY_TYPE_SCALE, 0) or [1.0, 1.0, 1.0, 0.0],
-        )
-
+    keys = _motion_keys(motion)
     result: dict[str, dict] = {}
-    _seed_base_correction(motion, neutral, result)
-    for field, min_frame, max_frame in _FACE_SLIDERS:
-        value = slider(char, field, expression)
+    if sliders is None:
+        sliders = (("", None, _BASE_CORRECTION_FRAME), *_FACE_SLIDERS)
+    for field, min_frame, max_frame in sliders:
+        value = slider(char, field, expression) if field else 127
         if value is None:
             continue
 
@@ -336,29 +419,11 @@ def _blend(char, motion, expression: str) -> dict[str, dict]:
         if weight == 0.0:
             continue
 
-        for node in motion.nodes:
-            position = _key_at(node, aqm.KEY_TYPE_POSITION, frame)
-            rotation = _key_at(node, aqm.KEY_TYPE_ROTATION, frame)
-            scale = _key_at(node, aqm.KEY_TYPE_SCALE, frame)
-            if not _changed_keys(position, rotation, scale, neutral[node.name]):
-                continue
-
-            base_position, base_rotation, base_scale = neutral[node.name]
-            entry = result.setdefault(
-                node.name,
-                {
-                    "position": list(base_position[:3]),
-                    "rotation": Quaternion(
-                        (
-                            base_rotation[3],
-                            base_rotation[0],
-                            base_rotation[1],
-                            base_rotation[2],
-                        )
-                    ),
-                    "scale": list(base_scale[:3]),
-                },
-            )
+        for name, position, rotation, scale, neutral in keys.get(frame, ()):
+            base_position, base_rotation, base_scale = neutral
+            if name not in result:
+                result[name] = _neutral_target(*neutral)
+            entry = result[name]
 
             if position is not None:
                 for axis in range(3):
@@ -389,35 +454,30 @@ def _blend(char, motion, expression: str) -> dict[str, dict]:
                     Quaternion().slerp(delta, weight) @ entry["rotation"]
                 )
 
+    # In the PSO2 eye parent frame X is the horizontal gaze rotation.
+    # Keep this separate from the saved slider (which can even translate
+    # the eye on some faces) and from the view-dependent gaze in the game.
+    if eye_yaw:
+        for node in motion.nodes:
+            name = node.name
+            if name not in ("eye_l_attach", "eye_r_attach"):
+                continue
+            if name not in result:
+                # With neutral sliders there may be no animated target.
+                # Preserve the frame-0 bind transform, including any tilt.
+                q = _key_at(node, aqm.KEY_TYPE_ROTATION, 0)
+                if q is None:
+                    continue
+                result[name] = _neutral_target(
+                    _key_at(node, aqm.KEY_TYPE_POSITION, 0) or (0, 0, 0),
+                    q,
+                    _key_at(node, aqm.KEY_TYPE_SCALE, 0) or (1, 1, 1),
+                )
+            angle = eye_yaw if name == "eye_l_attach" else -eye_yaw
+            entry = result[name]
+            entry["rotation"] = Quaternion((1, 0, 0), angle) @ entry["rotation"]
+
     return result
-
-
-def apply(context, char, face_id: int, expression: str = DEFAULT_EXPRESSION) -> dict:
-    """Pose every face armature in the scene to the character's face sliders."""
-    motion = _load_motion(context, face_id)
-    if motion is None:
-        return {"posed": 0, "bones": 0}
-
-    targets = _blend(char, motion, expression)
-    if not targets:
-        return {"posed": 0, "bones": 0}
-
-    posed = bones = 0
-    for armature in context.scene.objects:
-        if armature.type != "ARMATURE":
-            continue
-        _, bones_by_name = import_aqm._get_bone_maps(armature)
-        if "eyestop" not in bones_by_name and "nosetop" not in bones_by_name:
-            continue
-
-        correction = import_aqm.bone_correction(armature)
-        applied = _pose(armature, targets, bones_by_name, correction)
-        if applied:
-            posed += 1
-            bones += applied
-
-    context.view_layer.update()
-    return {"posed": posed, "bones": bones}
 
 
 def _pose(armature, targets, bones_by_name, correction: Matrix) -> int:

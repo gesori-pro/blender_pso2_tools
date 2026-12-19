@@ -5,14 +5,22 @@ from . import builder, group
 
 
 def add_alpha_threshold(target: bpy.types.NodeSocket, material: bpy.types.Material):
-    builder.add_driver(
+    from ..transparency import SMOOTH
+
+    target.driver_remove("default_value")
+    curve = builder.add_driver(
         target=target,
         prop="default_value",
         id_type="MATERIAL",
         source=material,
         data_path=scene_props.ALPHA_THRESHOLD,
-        expression=f"{scene_props.ALPHA_THRESHOLD} / 255",
+        expression=f"{scene_props.ALPHA_THRESHOLD} / 255 * (1 - {SMOOTH})",
     )
+    variable = curve.driver.variables.new()
+    variable.name = SMOOTH
+    variable.targets[0].id_type = "MATERIAL"
+    variable.targets[0].id = material
+    variable.targets[0].data_path = SMOOTH
 
 
 @classes.register

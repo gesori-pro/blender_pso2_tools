@@ -254,8 +254,6 @@ class Shader1102(builder.ShaderBuilder):
         tree.add_link(in_normal.outputs["Color"], in_group.inputs["Normal"])
         tree.add_link(in_normal.outputs["Alpha"], in_group.inputs["Normal A"])
 
-        # TODO: add a bodypaint layer?
-
         # ========== Mix ==========
 
         layer = skin.add_node(bpy.types.ShaderNodeTexImage, (24, 0), name="Layer")

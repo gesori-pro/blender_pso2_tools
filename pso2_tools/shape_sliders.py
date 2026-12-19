@@ -18,6 +18,8 @@ Mirroring follows the convention observed in the game's own _sa files and
 in hand-made ones: the right side negates the position's PSO2 Y component
 and the quaternion's X and Z components; scale is copied as is.
 """
+from .translations import report as _report
+
 
 import math
 from pathlib import Path
@@ -53,6 +55,8 @@ CARRIED = "pso2_shape_carried"
 # the fingertip on one body).
 BODY_FNP_PROP = "pso2_body_fnp"
 BODY_SA_PROP = "pso2_body_sa"
+PART_FIG_PROP = "pso2_part_fig"
+SHAPE_PROPS = (BODY_FNP_PROP, BODY_SA_PROP, PART_FIG_PROP)
 
 _IDENTITY_PIECES = (1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 
@@ -86,7 +90,7 @@ def get_body_deltas(armature) -> dict[str, dict]:
     """
     out: dict[str, dict] = {}
 
-    for prop in (BODY_FNP_PROP, BODY_SA_PROP):
+    for prop in SHAPE_PROPS:
         stored = armature.get(prop)
         if not stored:
             continue
@@ -317,7 +321,7 @@ def _vector_prop(name, default, precision=5, **kwargs):
         default=default,
         precision=precision,
         update=_on_update,
-        **kwargs,
+        **kwargs, translation_context="PSO2Tools",
     )
 
 
@@ -656,13 +660,13 @@ class PSO2_OT_ShapeSlidersFreeze(bpy.types.Operator):
         settings = get_settings(context)
         armature = import_aqm._find_target_armature(context)
         if settings is None or armature is None:
-            self.report({"ERROR"}, "No target armature")
+            self.report({"ERROR"}, _report('No target armature'))
             return {"CANCELLED"}
 
         clear_base(armature)
         settings.reset()
 
-        self.report({"INFO"}, "Current pose is now the slider baseline")
+        self.report({"INFO"}, _report('Current pose is now the slider baseline'))
         return {"FINISHED"}
 
 
@@ -684,7 +688,7 @@ class PSO2_OT_ShapeSlidersFromAqm(  # type: ignore https://github.com/nutti/fake
         try:
             motion = aqm.read_aqm(path)
         except (OSError, aqm.AqmError) as ex:
-            self.report({"ERROR"}, f"{path.name}: {ex}")
+            self.report({"ERROR"}, _report('{value0}: {value1}').format(value0=path.name,value1=ex))
             return {"CANCELLED"}
 
         loaded = load_shape_adjust(context, motion, path.name)
@@ -761,8 +765,7 @@ class PSO2_OT_ExportShapeAdjust(  # type: ignore https://github.com/nutti/fake-b
         if not adjusted:
             self.report(
                 {"ERROR"},
-                "All sliders are neutral and no file has been loaded;"
-                " nothing to export",
+                _report('All sliders are neutral and no file has been loaded; nothing to export'),
             )
             return {"CANCELLED"}
 
@@ -797,15 +800,14 @@ class PSO2_OT_ExportShapeAdjust(  # type: ignore https://github.com/nutti/fake-b
             node_count=self.NODE_COUNT,
         )
 
-        multiplier, _ = aqm.baked_timing_format(1)
-
         def key_set(key_type, keys):
+            data_type = aqm.key_data_type(key_type)
             return aqm.AqmKeySet(
                 key_type=key_type,
-                data_type=aqm.key_data_type(key_type),
+                data_type=data_type,
                 unk_int0=0,
                 # Real files store plain [0, 0x10] on two-key channels.
-                timings=[0, multiplier] if len(keys) > 1 else [],
+                timings=[0, aqm.time_multiplier(data_type)] if len(keys) > 1 else [],
                 vec4_keys=keys,
             )
 

@@ -17,6 +17,8 @@ Mix Shader, so a body that mixes skin and innerwear bakes as what is really
 drawn. Alpha, normal and multi map have no such pass, so those are read off
 the shader group's inputs through a temporary emission node.
 """
+from .translations import report as _report
+
 
 from pathlib import Path
 
@@ -192,7 +194,7 @@ class PSO2_OT_BakeTextures(bpy.types.Operator):  # type: ignore https://github.c
             "Bake the colour the game actually draws: the mask and colorize"
             " step, face paints, innerwear and the muscle blend"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_alpha: bpy.props.BoolProperty(
         name="Diffuse Alpha",
@@ -200,24 +202,24 @@ class PSO2_OT_BakeTextures(bpy.types.Operator):  # type: ignore https://github.c
             "Put the material's alpha into the baked diffuse. The face's neck"
             " skirt fades out through it"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_normal: bpy.props.BoolProperty(
         name="Normal",
         description="Bake the normal map, including the muscle blend",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     bake_multi: bpy.props.BoolProperty(
         name="Multi Map",
         description="Bake the multi map, PSO2's packed specular set",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     margin: bpy.props.IntProperty(
         name="Margin",
         description="Pixels to bleed past each UV island",
         default=16,
         min=0,
-        soft_max=64,
+        soft_max=64, translation_context="PSO2Tools",
     )
     save_to: bpy.props.StringProperty(
         name="Save To",
@@ -226,7 +228,7 @@ class PSO2_OT_BakeTextures(bpy.types.Operator):  # type: ignore https://github.c
             " them in the blend file only"
         ),
         subtype="DIR_PATH",
-        default="",
+        default="", translation_context="PSO2Tools",
     )
 
     @classmethod
@@ -237,7 +239,7 @@ class PSO2_OT_BakeTextures(bpy.types.Operator):  # type: ignore https://github.c
         objects = [obj for obj in context.selected_objects if obj.type == "MESH"]
         materials = _materials_of(objects)
         if not materials:
-            self.report({"ERROR"}, "No node materials on the selected objects")
+            self.report({"ERROR"}, _report('No node materials on the selected objects'))
             return {"CANCELLED"}
 
         scene = context.scene
@@ -273,7 +275,7 @@ class PSO2_OT_BakeTextures(bpy.types.Operator):  # type: ignore https://github.c
         counts = ", ".join(f"{key}:{len(names)}" for key, names in baked.items())
         self.report(
             {"INFO"},
-            f"Baked {total} images for {len(materials)} materials ({counts})",
+            _report('Baked {value0} images for {value1} materials ({value2})').format(value0=total,value1=len(materials),value2=counts),
         )
         return {"FINISHED"}
 

@@ -144,7 +144,9 @@ def load_action(context, rig, path, summary):
     if rig.data.users > 1:
         rig.data = rig.data.copy()
         bones = _bones(rig)
-    import_aqm.disconnect_bones(context, rig, [bones[n.node_id].name for n in motion.nodes[1:]])
+    # Leaving Edit Mode invalidates Bone references. Keep names across that switch.
+    names = {i: bone.name for i, bone in bones.items()}
+    import_aqm.disconnect_bones(context, rig, [names[n.node_id] for n in motion.nodes[1:]])
     action = bpy.data.actions.new(path.stem)
     slot = action.slots.new(id_type="OBJECT", name=rig.name)
     bag = action.layers.new("Slider poses").strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
@@ -152,7 +154,7 @@ def load_action(context, rig, path, summary):
     # Give each integer pose its own editable key. Editing a single endpoint
     # then cannot extrapolate its value into the next slider.
     for node in motion.nodes[1:]:
-        pb = rig.pose.bones[bones[node.node_id].name]
+        pb = rig.pose.bones[names[node.node_id]]
         for kind in (1, 2, 3):
             key = node.get_key_set(kind)
             key.vec4_keys = [sample(key, f, kind == 2) for f in FRAMES]

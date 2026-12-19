@@ -6,6 +6,8 @@ pose local transform, applied by node index (matching the bone's
 pso2_bone_id custom property). See AquaModelLibrary.Native/FbxExporterCore.cpp
 CreateAnimationTakeFromAquaMotion() for the reference implementation.
 """
+from .translations import report as _report
+
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,12 +69,12 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
     set_frame_range: bpy.props.BoolProperty(
         name="Update Scene Frame Range",
         description="Set the scene frame range to match the motion",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     set_fps: bpy.props.BoolProperty(
         name="Update Scene Frame Rate",
         description="Set the scene frame rate to the motion's frame rate",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     ignore_translation_keys: bpy.props.BoolProperty(
         name="Ignore Non-Root Translation Keys",
@@ -81,7 +83,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " everything else. This keeps the armature's own proportions, which"
             " helps when a motion distorts outfits with customized skeletons"
         ),
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     ignore_scale_keys: bpy.props.BoolProperty(
         name="Ignore Scale Keys",
@@ -93,7 +95,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " other is the usual sign. Turn this on to take the pose without"
             " the body it was made on"
         ),
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     disconnect_bones: bpy.props.BoolProperty(
         name="Disconnect Animated Bones",
@@ -102,7 +104,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " Blender ignores the location of connected bones, which would"
             " break the motion. This does not change the rest pose"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     target_armature: bpy.props.EnumProperty(
@@ -112,7 +114,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " scene, import each one's motion onto its own armature to line"
             " up a paired animation"
         ),
-        items=lambda self, context: _target_armature_items(context),
+        items=lambda self, context: _target_armature_items(context), translation_context="PSO2Tools",
     )
 
     # Captured at invoke time: the file browser's context has no armature
@@ -143,8 +145,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             if armature is None or armature.type != "ARMATURE":
                 self.report(
                     {"ERROR"},
-                    f"Armature '{self.target_armature}' is no longer in the"
-                    " scene.",
+                    _report("Armature '{value0}' is no longer in the scene.").format(value0=self.target_armature),
                 )
                 return {"CANCELLED"}
         else:
@@ -152,8 +153,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 
@@ -175,16 +175,16 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
                 motion = (accessory_fig.load_action(context, armature, path, summary)
                           if is_fig else aqm.read_aqm(path))
             except (OSError, ValueError, aqm.AqmError) as ex:
-                self.report({"ERROR"}, f"{path.name}: {ex}")
+                self.report({"ERROR"}, _report('{value0}: {value1}').format(value0=path.name,value1=ex))
                 return {"CANCELLED"}
 
             if motion.is_camera_motion:
-                self.report({"ERROR"}, f"{path.name}: camera motions are not supported")
+                self.report({"ERROR"}, _report('{value0}: camera motions are not supported').format(value0=path.name))
                 return {"CANCELLED"}
 
             if motion.is_material_motion:
                 self.report(
-                    {"ERROR"}, f"{path.name}: material motions are not supported"
+                    {"ERROR"}, _report('{value0}: material motions are not supported').format(value0=path.name)
                 )
                 return {"CANCELLED"}
 
@@ -195,9 +195,7 @@ class PSO2_OT_ImportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             if aqm.is_shape_adjust_file(path, motion):
                 self.report(
                     {"ERROR"},
-                    f"{path.name} looks like a shape adjust, not a motion."
-                    " Load it from Scene > PSO2 Appearance > Shape Adjust"
-                    " instead.",
+                    _report('{value0} looks like a shape adjust, not a motion. Load it from Scene > PSO2 Appearance > Shape Adjust instead.').format(value0=path.name),
                 )
                 return {"CANCELLED"}
 

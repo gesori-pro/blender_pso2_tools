@@ -53,7 +53,7 @@
       <FileWrites Include="$(_AmlSoulsDestination)" />
     </ItemGroup>
   </Target>
-  <!-- Narrow fixes for regressions in AML's face-group importer/splitter.
+  <!-- Narrow fixes for the sparse face-group splitter in AML.
        Apply only to the reviewed source shape; a later upstream change
        requires explicit review instead of silently applying a stale patch. -->
   <UsingTask TaskName="PrepareAmlModelSource" TaskFactory="RoslynCodeTaskFactory"
@@ -61,7 +61,6 @@
     <ParameterGroup>
       <Source ParameterType="System.String" Required="true" />
       <Destination ParameterType="System.String" Required="true" />
-      <Kind ParameterType="System.String" Required="true" />
     </ParameterGroup>
     <Task>
       <Using Namespace="System.IO" />
@@ -75,74 +74,13 @@
         };
         try
         {
-          if (Kind == "Importer")
-          {
-            code = replaceOnce(code, @"            foreach (var tris in aqp.tempTris)
-            {
-                if(tris.name == sanitizedName)
-                {
-                    //We hit a mesh with a duplicate reference, this will then become a distinct mesh
-                    if (ids.Count < 2 || (tris.faceGroups.Count > ids[2] && tris.faceGroups[ids[2]] != 0))
-                    {
-                        break;
-                    }
-                    genTris = tris;
-                    isNewMesh = false;
-                    break;
-                }
-            }
-
-", @"            if (ids.Count >= 3)
-            {
-                foreach (var tris in aqp.tempTris)
-                {
-                    if (tris.name != sanitizedName || tris.baseMeshNodeId != ids[0] || tris.baseMeshDummyId != ids[1]
-                        || tris.faceVerts.Count == 0 || !HasMatchingVertexChannels(tris.faceVerts[0], mesh))
-                    {
-                        continue;
-                    }
-                    // A second copy of the same face group is a distinct mesh.
-                    if (tris.faceGroups.Count > ids[2] && tris.faceGroups[ids[2]] != 0)
-                    {
-                        break;
-                    }
-                    genTris = tris;
-                    isNewMesh = false;
-                    break;
-                }
-            }
-
-");
-            code = replaceOnce(code, @"        /// <summary>
-        /// baseMeshNodeId, baseMeshDummyId, faceGroupId", @"        // VTXLFromFaceVerts allocates channels using the first face as its template.
-        private static bool HasMatchingVertexChannels(VTXL face, SharpAssimp.Mesh mesh)
-        {
-            return (face.rawVertWeights.Count > 0) == mesh.HasBones
-                && (face.vertNormals.Count > 0) == mesh.HasNormals
-                && (face.vertColors.Count > 0) == mesh.HasVertexColors(0)
-                && (face.uv1List.Count > 0) == mesh.HasTextureCoords(0)
-                && (face.uv2List.Count > 0) == mesh.HasTextureCoords(1)
-                && (face.uv3List.Count > 0) == mesh.HasTextureCoords(2)
-                && (face.uv4List.Count > 0) == mesh.HasTextureCoords(3)
-                && (face.vert0x22.Count > 0) == mesh.HasTextureCoords(4)
-                && (face.vert0x23.Count > 0) == mesh.HasTextureCoords(5)
-                && (face.vert0x24.Count > 0) == mesh.HasTextureCoords(6)
-                && (face.vert0x25.Count > 0) == mesh.HasTextureCoords(7)
-                && (face.vertColor2s.Count > 0) == (mesh.HasTextureCoords(8) && mesh.HasTextureCoords(9));
-        }
-
-        /// <summary>
-        /// baseMeshNodeId, baseMeshDummyId, faceGroupId");
-          }
-          else if (Kind == "Splitter")
-          {
-            int start = code.IndexOf("        public void SplitMeshTempData(", StringComparison.Ordinal);
-            int end = code.IndexOf("        public void SplitByBoneCount(", start, StringComparison.Ordinal);
-            string method = code.Substring(start, end - start);
-            method = replaceOnce(method,
+          int start = code.IndexOf("        public void SplitMeshTempData(", StringComparison.Ordinal);
+          int end = code.IndexOf("        public void SplitByBoneCount(", start, StringComparison.Ordinal);
+          string method = code.Substring(start, end - start);
+          method = replaceOnce(method,
               "List<int> faceGroups = new List<int>() { 0 }; //Assumes faces to clone are sequential",
               "List<int> faceGroups = Enumerable.Repeat(0, tempTris[meshId].faceGroups.Count).ToList();");
-            method = replaceOnce(method, @"                    //Set currentFaceGroupIndex to the first faceGroup. Some meshes will have multiple face groups, but only use a later face group so we have to check this.
+          method = replaceOnce(method, @"                    //Set currentFaceGroupIndex to the first faceGroup. Some meshes will have multiple face groups, but only use a later face group so we have to check this.
                     for (int i = 0; i < tempTris[meshId].faceGroups.Count; i++)
                     {
                         if (tempTris[meshId].faceGroups[i] != 0)
@@ -153,7 +91,7 @@
                         faceGroups.Add(0);
                     }
 ", "");
-            method = replaceOnce(method, @"                            //Check if this face exceeds the current faceGroup threshold and so belongs to the next facegroup instead
+          method = replaceOnce(method, @"                            //Check if this face exceeds the current faceGroup threshold and so belongs to the next facegroup instead
                             if (facesToClone[f][i] >= (currentFaceGroupStartingFace + tempTris[meshId].faceGroups[currentFaceGroupIndex]))
                             {
                                 currentFaceGroupStartingFace = faceGroups.Sum();
@@ -171,10 +109,7 @@
                                 currentFaceGroupIndex++;
                             }
                             faceGroups[currentFaceGroupIndex]++;");
-            code = code.Substring(0, start) + method + code.Substring(end);
-          }
-          else
-            throw new InvalidOperationException("Unknown AML compatibility source: " + Kind);
+          code = code.Substring(0, start) + method + code.Substring(end);
         }
         catch (Exception error)
         {
@@ -188,21 +123,13 @@
     </Task>
   </UsingTask>
   <Target Name="PrepareAmlModelCompatibilitySource" BeforeTargets="CoreCompile"
-          Condition="'$(MSBuildProjectName)' == 'AquaModelLibrary.Core' Or '$(MSBuildProjectName)' == 'AquaModelLibrary.Data'">
-    <PropertyGroup Condition="'$(MSBuildProjectName)' == 'AquaModelLibrary.Core'">
-      <_AmlModelFile>AssimpModelImporter</_AmlModelFile>
-      <_AmlModelSource>$(MSBuildProjectDirectory)/General/$(_AmlModelFile).cs</_AmlModelSource>
-      <_AmlModelKind>Importer</_AmlModelKind>
-    </PropertyGroup>
-    <PropertyGroup Condition="'$(MSBuildProjectName)' == 'AquaModelLibrary.Data'">
+          Condition="'$(MSBuildProjectName)' == 'AquaModelLibrary.Data'">
+    <PropertyGroup>
       <_AmlModelFile>AquaObjectCustom</_AmlModelFile>
       <_AmlModelSource>$(MSBuildProjectDirectory)/PSO2/Aqua/$(_AmlModelFile).cs</_AmlModelSource>
-      <_AmlModelKind>Splitter</_AmlModelKind>
-    </PropertyGroup>
-    <PropertyGroup>
       <_AmlModelDestination>$(IntermediateOutputPath)$(_AmlModelFile).Compat.cs</_AmlModelDestination>
     </PropertyGroup>
-    <PrepareAmlModelSource Source="$(_AmlModelSource)" Destination="$(_AmlModelDestination)" Kind="$(_AmlModelKind)" />
+    <PrepareAmlModelSource Source="$(_AmlModelSource)" Destination="$(_AmlModelDestination)" />
     <ItemGroup>
       <Compile Remove="@(Compile)" Condition="'%(Compile.Filename)' == '$(_AmlModelFile)'" />
       <Compile Include="$(_AmlModelDestination)" />

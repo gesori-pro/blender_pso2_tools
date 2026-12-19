@@ -19,7 +19,7 @@ class PSO2_OT_WeldMeshEdges(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     distance: bpy.props.FloatProperty(
-        name="Merge Distance", subtype="DISTANCE", default=DEFAULT_TOLERANCE
+        name="Merge Distance", subtype="DISTANCE", default=DEFAULT_TOLERANCE, translation_context="PSO2Tools"
     )
 
     @classmethod

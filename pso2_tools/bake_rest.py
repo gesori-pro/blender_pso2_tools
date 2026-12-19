@@ -20,6 +20,8 @@ does on its own: once baked, the shape is part of the skeleton and the
 sliders no longer have a pose to modify, so re-importing the character
 file is the way back.
 """
+from .translations import report as _report
+
 
 import contextlib
 from collections.abc import Iterable
@@ -48,7 +50,7 @@ _SNAPSHOT_BONE_PROPS = (import_fnp.MODEL_POSE_PROP, shape_sliders.BASE_PROP)
 # moment it runs - motion import would compose a body that is already
 # there, putting the position deltas on twice. Kept in the snapshot so a
 # revert brings them back with everything else.
-_BODY_PROPS = (shape_sliders.BODY_FNP_PROP, shape_sliders.BODY_SA_PROP)
+_BODY_PROPS = shape_sliders.SHAPE_PROPS
 
 # Panel help. Blender labels do not wrap, so these are pre-wrapped;
 # an empty string draws as a separator.
@@ -691,18 +693,18 @@ def draw_shape_state(layout, state: str, *, hint: str = "location") -> None:
 
     box = layout.box()
     column = box.column(align=True)
-    column.label(text="Body is in the pose layer, unrecorded.", icon="ERROR")
-    column.label(text="An animation uses that same layer, so")
-    column.label(text="it overwrites the body instead of")
-    column.label(text="keeping it - the figure on screen is")
-    column.label(text="not the one the game will show.")
+    column.label(text="Body is in the pose layer, unrecorded.", icon="ERROR", text_ctxt="PSO2Tools")
+    column.label(text="An animation uses that same layer, so", text_ctxt="PSO2Tools")
+    column.label(text="it overwrites the body instead of", text_ctxt="PSO2Tools")
+    column.label(text="keeping it - the figure on screen is", text_ctxt="PSO2Tools")
+    column.label(text="not the one the game will show.", text_ctxt="PSO2Tools")
 
     if hint == "location":
         column.separator()
-        column.label(text="Load the character file and shape", icon="FILE_REFRESH")
-        column.label(text="adjust again, then re-import the")
-        column.label(text="motion. The import then says")
-        column.label(text='"body kept on N bones".')
+        column.label(text="Load the character file and shape", icon="FILE_REFRESH", text_ctxt="PSO2Tools")
+        column.label(text="adjust again, then re-import the", text_ctxt="PSO2Tools")
+        column.label(text="motion. The import then says", text_ctxt="PSO2Tools")
+        column.label(text='"body kept on N bones".', text_ctxt="PSO2Tools")
 
 
 @classes.register
@@ -724,32 +726,30 @@ class PSO2_OT_BakeShapeToRest(bpy.types.Operator):
         assert self.layout is not None
 
         column = self.layout.column(align=True)
-        column.label(text="Makes the current body shape part of the skeleton,")
-        column.label(text="so animations no longer overwrite it.")
+        column.label(text="Makes the current body shape part of the skeleton,", text_ctxt="PSO2Tools")
+        column.label(text="so animations no longer overwrite it.", text_ctxt="PSO2Tools")
         column.separator()
-        column.label(text="Mesh data is changed permanently.", icon="ERROR")
-        column.label(text="The sliders can no longer edit the shape afterwards")
-        column.label(text="- re-import the character file to change it.")
+        column.label(text="Mesh data is changed permanently.", icon="ERROR", text_ctxt="PSO2Tools")
+        column.label(text="The sliders can no longer edit the shape afterwards", text_ctxt="PSO2Tools")
+        column.label(text="- re-import the character file to change it.", text_ctxt="PSO2Tools")
 
     def execute(self, context) -> OperatorResult:
         armature = import_aqm._find_target_armature(context)
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 
         if not pose_is_modified(armature):
-            self.report({"WARNING"}, "The pose is already at rest; nothing to bake")
+            self.report({"WARNING"}, _report('The pose is already at rest; nothing to bake'))
             return {"CANCELLED"}
 
         if armature.animation_data and armature.animation_data.action:
             self.report(
                 {"ERROR"},
-                "The armature has an animation action. Baking now would capture"
-                " the current animation frame. Unlink the action first.",
+                _report('The armature has an animation action. Baking now would capture the current animation frame. Unlink the action first.'),
             )
             return {"CANCELLED"}
 
@@ -758,8 +758,7 @@ class PSO2_OT_BakeShapeToRest(bpy.types.Operator):
         if blocked:
             self.report(
                 {"ERROR"},
-                f"{blocked[0]} has shape keys, which block freezing its"
-                " deformation. Remove them and try again.",
+                _report('{value0} has shape keys, which block freezing its deformation. Remove them and try again.').format(value0=blocked[0]),
             )
             return {"CANCELLED"}
 
@@ -782,7 +781,7 @@ class PSO2_OT_BakeShapeToRest(bpy.types.Operator):
             bpy.ops.pose.armature_apply(selected=False)
         except RuntimeError as ex:
             discard_snapshot(armature)
-            self.report({"ERROR"}, f"Could not apply the pose: {ex}")
+            self.report({"ERROR"}, _report('Could not apply the pose: {value0}').format(value0=ex))
             return {"CANCELLED"}
         finally:
             if armature.mode != previous_mode:
@@ -808,11 +807,7 @@ class PSO2_OT_BakeShapeToRest(bpy.types.Operator):
 
         self.report(
             {"INFO"},
-            "Body shape applied to the rest pose - use this for model (AQP)"
-            " export. Motions keep the shape on their own now, and a"
-            " motion's position keys overwrite the offsets this put in the"
-            " skeleton, so import animations without it. Revert Applied"
-            " Shape puts it back.",
+            _report("Body shape applied to the rest pose - use this for model (AQP) export. Motions keep the shape on their own now, and a motion's position keys overwrite the offsets this put in the skeleton, so import animations without it. Revert Applied Shape puts it back."),
         )
         return {"FINISHED"}
 
@@ -839,35 +834,32 @@ class PSO2_OT_RevertShapeBake(bpy.types.Operator):
         assert self.layout is not None
 
         column = self.layout.column(align=True)
-        column.label(text="Restores the skeleton and the meshes as they were")
-        column.label(text="before Apply Shape to Rest Pose, and puts the")
-        column.label(text="shape back in the pose so the sliders can edit it.")
+        column.label(text="Restores the skeleton and the meshes as they were", text_ctxt="PSO2Tools")
+        column.label(text="before Apply Shape to Rest Pose, and puts the", text_ctxt="PSO2Tools")
+        column.label(text="shape back in the pose so the sliders can edit it.", text_ctxt="PSO2Tools")
         column.separator()
-        column.label(text="Anything sculpted since then is lost.", icon="ERROR")
+        column.label(text="Anything sculpted since then is lost.", icon="ERROR", text_ctxt="PSO2Tools")
 
     def execute(self, context) -> OperatorResult:
         armature = import_aqm._find_target_armature(context)
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 
         if not has_snapshot(armature):
             self.report(
                 {"ERROR"},
-                "Nothing to revert: no stored state from Apply Shape to Rest"
-                " Pose, or the copies it kept have been deleted.",
+                _report('Nothing to revert: no stored state from Apply Shape to Rest Pose, or the copies it kept have been deleted.'),
             )
             return {"CANCELLED"}
 
         if armature.animation_data and armature.animation_data.action:
             self.report(
                 {"ERROR"},
-                "The armature has an animation action, which drives the same"
-                " pose the shape goes back into. Unlink the action first.",
+                _report('The armature has an animation action, which drives the same pose the shape goes back into. Unlink the action first.'),
             )
             return {"CANCELLED"}
 
@@ -881,14 +873,12 @@ class PSO2_OT_RevertShapeBake(bpy.types.Operator):
         if missing:
             self.report(
                 {"WARNING"},
-                f"Reverted, but {len(missing)} object(s) had no stored copy"
-                f" left: {', '.join(missing[:3])}",
+                _report('Reverted, but {value0} object(s) had no stored copy left: {value1}').format(value0=len(missing),value1=', '.join(missing[:3])),
             )
             return {"FINISHED"}
 
         self.report(
             {"INFO"},
-            "Reverted to the state before the shape was applied. The shape is"
-            " back in the pose.",
+            _report('Reverted to the state before the shape was applied. The shape is back in the pose.'),
         )
         return {"FINISHED"}

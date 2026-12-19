@@ -3,9 +3,9 @@
 A character file names dozens of parts by id - costume, hair, eyes, ears and
 so on - but nothing loads them together. This walks the file's part ids, pulls
 each one out of the game data through the object database, and drops the whole
-character into the scene in one step. Accessories are left out by default: a
-character often stacks a dozen and they rarely help a base import. Asked
-for, they are hung on the posed character the way accessories.py describes.
+character into the scene in one step. Accessories are included by default and
+placed after the character is posed. Turn off Accessories for a faster
+import when working on the base model.
 
 Parts come in two shapes. Most (hair, costume, ears, teeth) carry their own
 model, so they import like any object. Eyes, eyebrows and eyelashes are
@@ -19,43 +19,51 @@ bakes the scene colour it sees at import time; setting it afterwards leaves the
 already-imported look untouched. Body proportions are applied last, once the
 body has brought an armature into the scene to pose.
 """
+from .translations import report as _report
+
 
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from uuid import uuid4
 
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
 from . import (
     accessories,
+    aqm,
     char_colors,
     charfile,
     classes,
+    face_controls,
     face_shape,
     game_normals,
     ice,
+    import_aqm,
     import_fnp,
     import_model,
+    live_skinning,
     objects,
     parts,
     proportions,
     scene_props,
+    shape_sliders,
 )
 from .colors import ColorId
 from .debug import debug_print
+from .material import TextureSet
 from .preferences import get_preferences
-from .shaders import shader_1104, shader_1105
+from .shaders import bodypaint, shader_1104, shader_1105
 from .shaders.colorize import ShaderNodePso2SrgbDecode, ShaderNodePso2SrgbEncode
 from .util import OperatorResult
 
 # Character-file field suffix -> object-database getter, in load order. The
 # body parts come first so the proportion pass has an armature to pose. The
-# four body slots are grouped so "Body / Outfit" can switch them off together.
+# body slots are grouped so "Body / Outfit" can switch them off together.
 _BODY_PARTS = (
     ("basewearPart", "get_basewear"),
     ("costumePart", "get_costumes"),
-    ("innerwearPart", "get_innerwear"),
     ("outerwearPart", "get_outerwear"),
 )
 _HEAD_PARTS = (
@@ -71,6 +79,7 @@ _HEAD_PARTS = (
 # skin texture, not the eyelash one, so it is left alone.
 _FACE_TEXTURE_PARTS = (
     ("eyePart", "get_eyes", ("eye_l", "eye_r", "tear_l", "tear_r"), None),
+    ("leftEyePart", "get_eyes", ("eye_l", "tear_l"), None),
     ("eyebrowPart", "get_eyebrows", ("eyebrow",), None),
     ("eyelashPart", "get_eyelashes", ("eyelash",), "shadow"),
 )
@@ -162,6 +171,63 @@ def _find_part_id(char: charfile.CharacterFile, suffix: str) -> int:
     return 0
 
 
+def _character_layers(char, db, data_path, include_body, loaded, missing):
+    """Keep the selected skin, innerwear and paint images local to this import."""
+    layers = bodypaint.CharacterLayers()
+    cache = {}
+
+    def read(suffix, getter, *, paint=False):
+        part_id = _find_part_id(char, suffix)
+        if not part_id:
+            return None, []
+        key = (getter, part_id)
+        if key not in cache:
+            item = next(iter(getter(part_id)), None)
+            images = []
+            if item is not None:
+                images = import_model._import_images_from_object(item, data_path, True)
+                images = [image for image in images if all(image.size)]
+                for image in images:
+                    image.use_fake_user = True
+            cache[key] = item, images
+        item, images = cache[key]
+        label = f"{suffix}={part_id}"
+        if not images:
+            missing.append(label)
+        elif not paint:
+            loaded.append(label)
+        return item, images
+
+    _, layers.skin = read("skinTextureSet", db.get_skins)
+    if not include_body:
+        return layers
+
+    _, layers.innerwear = read("innerwearPart", db.get_innerwear)
+    layers.hide_innerwear = bool(
+        _find_part_id(char, "hideInnerwear") or _find_part_id(char, "ngsVISI0") & 0x80
+    )
+    order = tuple(_find_part_id(char, f"priority{i}") for i in (1, 2, 3))
+    if set(order) == {0, 1, 2}:
+        layers.order = order
+
+    for slot, suffix in enumerate(("bodyPaintPart", "bodyPaint2Part"), 1):
+        # Both genders have an empty salon entry in the body paint table.
+        if _find_part_id(char, suffix) in (0, 10000):
+            continue
+        item, images = read(suffix, db.get_bodypaint, paint=True)
+        if not images:
+            continue
+        textures = TextureSet()
+        for image in images:
+            textures.add(image)
+        if textures.diffuse is None:
+            missing.append(f"{suffix}={item.id} (no diffuse)")
+            continue
+        loaded.append(f"{suffix}={item.id}")
+        layers.paints[slot] = textures, item.get_color_map(), item.is_ngs
+    return layers
+
+
 def _model_part_selections(char: charfile.CharacterFile, include_body: bool):
     """Selected model slots, excluding an empty layering-wear outfit slot."""
     model_parts = _HEAD_PARTS + (_BODY_PARTS if include_body else ())
@@ -181,6 +247,28 @@ def _model_part_selections(char: charfile.CharacterFile, include_body: bool):
         ):
             continue
         yield suffix, getter, part_id
+
+
+def _apply_part_figure(context, char, rig, figure, sliders):
+    """Apply this part's shape after the body reset, before attaching accessories."""
+    motion = aqm.parse_aqm(figure.data)
+    targets = face_shape._blend(char, motion, "", sliders=sliders)
+    if not targets:
+        return
+    _, names = import_aqm._get_bone_maps(rig)
+    bones = [names[key.lower()] for key in targets if key.lower() in names]
+    if not bones:
+        return
+    import_aqm.disconnect_bones(context, rig, bones)
+    if any(rig.data.bones[name].use_connect for name in bones):
+        raise ValueError(_report("Could not disconnect figure bones"))
+    import_fnp.store_model_pose(rig)
+    face_shape._pose(rig, targets, names, import_aqm.bone_correction(rig))
+    record = {}
+    for name in bones:
+        bone = rig.pose.bones[name]
+        record[name] = shape_sliders.pack_pieces(bone.scale, bone.location, bone.rotation_quaternion)
+    rig[shape_sliders.PART_FIG_PROP] = record
 
 
 def _lookup_model_part(db: objects.ObjectDatabase, getter: str, part_id: int):
@@ -230,6 +318,7 @@ def _paint_face_textures(
     data_path: Path,
     fragments: tuple[str, ...],
     skip: str | None,
+    materials,
 ) -> bool:
     """Wire a texture-only part's images onto the face's materials.
 
@@ -242,7 +331,7 @@ def _paint_face_textures(
         return False
 
     painted = False
-    for material in bpy.data.materials:
+    for material in materials:
         name = material.name.lower()
         if not material.use_nodes:
             continue
@@ -279,19 +368,19 @@ def _iris_uv_scale(value: int) -> float:
     return 1.0 + (end - 1.0) * abs(value) / 127.0
 
 
-def _eye_materials() -> list[bpy.types.Material]:
+def _eye_materials(materials) -> list[bpy.types.Material]:
     """The face's two eye materials, which the eye part's textures went on,
     and the tears over them, whose matcap the game scales with the iris."""
     return [
         m
-        for m in bpy.data.materials
+        for m in materials
         if m.use_nodes
         and any(side in m.name for side in ("eye_l", "eye_r", "tear_l", "tear_r"))
     ]
 
 
-def _scale_iris(material: bpy.types.Material, scale: float) -> bool:
-    """Sample the eye's textures at `scale`, centred on the iris."""
+def _scale_iris(material: bpy.types.Material, scale: float, pupil: int = 0) -> bool:
+    """1104 scales each UV axis around the centre. 1105 uses their mean."""
     tree = material.node_tree
     textures = [n for n in tree.nodes if n.type == "TEX_IMAGE"]
     if not textures:
@@ -308,9 +397,15 @@ def _scale_iris(material: bpy.types.Material, scale: float) -> bool:
         mapping.location = (uv_node.location.x + 250, 0)
         tree.links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
 
-    mapping.inputs["Scale"].default_value = (scale, scale, 1.0)
-    offset = 0.5 * (1.0 - scale)
-    mapping.inputs["Location"].default_value = (offset, offset, 0.0)
+    # FacialEye.UVScaleL/R in character_param are (2.5, 0.9) and (0.9, 2.5).
+    weight = min(1.0, abs(pupil) / 127.0)
+    u, v = scale * (1 + 1.5 * weight), scale * (1 - 0.1 * weight)
+    if "tear_" in material.name.lower():
+        u = v = (u + v) * 0.5
+    elif pupil > 0:
+        u, v = v, u
+    mapping.inputs["Scale"].default_value = (u, v, 1.0)
+    mapping.inputs["Location"].default_value = (0.5 * (1 - u), 0.5 * (1 - v), 0.0)
 
     for tex in textures:
         if not tex.inputs["Vector"].links:
@@ -318,9 +413,9 @@ def _scale_iris(material: bpy.types.Material, scale: float) -> bool:
     return True
 
 
-def _body_armature(context) -> bpy.types.Object | None:
+def _body_armature(armatures) -> bpy.types.Object | None:
     """The armature that is the whole character's skeleton, not a part's."""
-    for obj in context.scene.objects:
+    for obj in armatures:
         if obj.type == "ARMATURE" and any(
             bone.name.split("#")[0] == "body_root" for bone in obj.data.bones
         ):
@@ -407,7 +502,7 @@ def _add_proxy_bone(
         bpy.context.view_layer.objects.active = previous
 
 
-def _restore_root_node_weights(context) -> int:
+def _restore_root_node_weights(context, armatures) -> int:
     """Re-attach the skin weights the model's dropped root node carried.
 
     A part model's first node is not one of the part's own bones: it is
@@ -420,13 +515,13 @@ def _restore_root_node_weights(context) -> int:
     shrinks under the sliders, which reads as a collar standing off the
     neck instead of as the neck itself.
     """
-    body = _body_armature(context)
+    body = _body_armature(armatures)
     if body is None:
         return 0
 
     by_armature: dict[bpy.types.Object, list[bpy.types.Object]] = {}
     for obj in context.scene.objects:
-        if obj.type == "MESH" and obj.parent and obj.parent.type == "ARMATURE":
+        if obj.type == "MESH" and obj.parent in armatures:
             by_armature.setdefault(obj.parent, []).append(obj)
 
     restored = 0
@@ -477,6 +572,9 @@ def _restore_root_node_weights(context) -> int:
             armature.matrix_world.inverted() @ body.matrix_world @ bone.matrix_local
         )
         _add_proxy_bone(armature, name, matrix, bone.length)
+        # The game-weight skinning modes read the source palette, not these
+        # vertex groups: point the root node at the proxy there too.
+        live_skinning.map_root_node(armature, name)
         for mesh, share in needy:
             group = mesh.vertex_groups.get(name) or mesh.vertex_groups.new(name=name)
             root_group = mesh.vertex_groups.get(root_name) if root_name else None
@@ -545,11 +643,11 @@ def _keep_one_neck_variant(context) -> int:
     return hidden
 
 
-def _face_skin_materials() -> list[bpy.types.Material]:
+def _face_skin_materials(materials) -> list[bpy.types.Material]:
     """The face's skin materials, tagged [fc]: shader 1102 (T2) or 1101 (T1)."""
     return [
         m
-        for m in bpy.data.materials
+        for m in materials
         if m.use_nodes
         and "[fc]" in m.name
         and ("(1102p" in m.name or "(1101p" in m.name)
@@ -784,17 +882,17 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
     import_colors: bpy.props.BoolProperty(
         name="Colours",
         description="Read the character's skin, hair, eye and outfit colours from the file",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     import_proportions: bpy.props.BoolProperty(
         name="Body Proportions",
         description="Pose the body's bones to the character's body-shape sliders",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     include_body: bpy.props.BoolProperty(
         name="Body / Outfit",
-        description="Load basewear, costume, innerwear and outerwear",
-        default=True,
+        description="Load the outfit, innerwear and both body paints in the saved layer order",
+        default=True, translation_context="PSO2Tools",
     )
     include_accessories: bpy.props.BoolProperty(
         name="Accessories",
@@ -802,7 +900,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
             "Load the file's accessories onto their attach points, moved,"
             " turned and scaled by their sliders"
         ),
-        default=False,
+        default=True, translation_context="PSO2Tools",
     )
     expression: bpy.props.EnumProperty(
         name="Expression",
@@ -814,7 +912,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
             (name, label, f"Pose the face with the file's {label} preset")
             for name, label in face_shape.EXPRESSIONS
         ],
-        default=face_shape.DEFAULT_EXPRESSION,
+        default=face_shape.DEFAULT_EXPRESSION, translation_context="PSO2Tools",
     )
     game_normals: bpy.props.BoolProperty(
         name="Game Normals",
@@ -822,7 +920,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
             "Turn the normals with the bones the way the game does, so the"
             " face's neck meets the body without a band (Blender 4.5 or later)"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     def draw(self, context):
@@ -842,7 +940,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
         try:
             char = charfile.CharacterFile.load(path)
         except (OSError, ValueError, KeyError) as ex:
-            self.report({"ERROR"}, f"{path.name}: {ex}")
+            self.report({"ERROR"}, _report('{value0}: {value1}').format(value0=path.name,value1=ex))
             return {"CANCELLED"}
 
         data_path = get_preferences(context).get_pso2_data_path()
@@ -856,22 +954,18 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
 
         loaded: list[str] = []
         missing: list[str] = []
+        figures = []
+        options = import_model.ImportOptions(character_id=uuid4().hex)
 
         with closing(objects.ObjectDatabase(context)) as db:
-            # The character's skin goes into the file before any model:
-            # each part's import takes whatever skin images are already
-            # loaded, and the first one would otherwise pull in the
-            # preference default instead. The face and body sharing one
-            # skin set is what keeps the neck seamless.
-            skin_id = _find_part_id(char, "skinTextureSet")
-            if skin_id > 0:
-                if import_model._import_skin_textures(
-                    context, high_quality=True, use_t2_skin=False, skin_id=skin_id
-                ):
-                    loaded.append(f"skin={skin_id}")
-                else:
-                    missing.append(f"skinTextureSet={skin_id}")
-
+            layers = _character_layers(
+                char, db, data_path, self.include_body, loaded, missing
+            )
+            if self.import_colors:
+                gloss = _find_slider(char, "skinGloss")
+                if gloss is not None:
+                    layers.skin_wet = max(-1.0, min(1.0, gloss / 127.0))
+                layers.eyebrow_density = _find_slider(char, "eyebrowDensity") or 0
             for suffix, getter, part_id in _model_part_selections(
                 char, self.include_body
             ):
@@ -879,56 +973,55 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
                 if obj is None:
                     missing.append(f"{suffix}={part_id}")
                     continue
-                import_model.import_object(self, context, obj, high_quality=True)
+                sliders = face_shape.PART_SLIDERS.get(suffix)
+                files = {} if self.import_proportions and sliders and obj.is_ngs else None
+                import_model.import_object(
+                    self, context, obj, high_quality=True, character_layers=layers,
+                    figure_files=files, options=options,
+                )
+                if files:
+                    figures.extend((rig, file, sliders) for rig, file in files.items())
                 if suffix == "faceTypePart":
                     debug_print(
                         f"Face neck: hid {_keep_one_neck_variant(context)} spare copies"
                     )
                 loaded.append(obj.name)
 
-            # Head parts import before the body, so this waits until the
-            # skeleton it has to name its bones after is in the scene.
-            debug_print(
-                f"Rewired {_restore_root_node_weights(context)} root-node weights"
-            )
-
-            # Accessories come in now, at the pose they were authored in,
-            # and are hung on the character once its shape is final.
             character_armatures = [
                 obj
                 for obj in bpy.data.objects
                 if obj.type == "ARMATURE" and obj.as_pointer() not in existing
             ]
+            debug_print(
+                f"Rewired {_restore_root_node_weights(context, character_armatures)} root-node weights"
+            )
+            context.view_layer.update()
+            bind_world = {obj: obj.matrix_world.copy() for obj in character_armatures}
+            face = next((obj for obj in character_armatures if face_controls.is_face(obj)), None)
+            materials = face_controls.face_materials(face) if face else set()
+            slots = accessories.read_slots(char)
             placed: list[accessories.Placed] = []
-            if self.include_accessories:
+            if self.include_accessories and slots:
                 placed = self._import_accessories(
-                    context, db, char, data_path, loaded, missing
+                    context, db, slots, data_path, loaded, missing, options
                 )
 
             for suffix, getter, fragments, skip in _FACE_TEXTURE_PARTS:
                 part_id = _find_part_id(char, suffix)
                 if part_id <= 0:
                     continue
+                if suffix == "leftEyePart" and part_id == _find_part_id(char, "eyePart"):
+                    continue
                 obj = next(iter(getattr(db, getter)(part_id)), None)
                 if obj is None:
                     missing.append(f"{suffix}={part_id}")
                     continue
-                if _paint_face_textures(obj, data_path, fragments, skip):
+                if _paint_face_textures(obj, data_path, fragments, skip, materials):
                     loaded.append(obj.name)
                 else:
                     missing.append(f"{suffix}={part_id} (no face to paint)")
 
-            iris = face_shape.slider(char, "<expr>.irisSize", self.expression)
-            eye_size = _find_slider(char, "eyeSize")
-            if iris is not None or eye_size is not None:
-                scale = _iris_uv_scale(iris or 0) * _iris_uv_scale(eye_size or 0)
-                scaled = [m for m in _eye_materials() if _scale_iris(m, scale)]
-                debug_print(
-                    f"Eye size {eye_size}, iris size {iris}"
-                    f" -> UV scale {scale:.4f} on {len(scaled)} eye materials"
-                )
-
-            face_materials = _face_skin_materials()
+            face_materials = _face_skin_materials(materials)
             for material in face_materials:
                 _clear_face_paint(material)
 
@@ -992,13 +1085,47 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
                 else:
                     missing.append(f"{part_field}={part_id} (no face to paint)")
 
+        face_warning = ""
         if self.import_proportions:
-            self._apply_proportions(context, char)
-            self._apply_face_shape(context, char, self.expression)
+            self._apply_proportions(context, char, character_armatures)
+            for rig, figure, sliders in figures:
+                try:
+                    _apply_part_figure(context, char, rig, figure, sliders)
+                except (ValueError, KeyError, aqm.AqmError) as error:
+                    missing.append(f"{figure.name} ({error})")
+            if figures:
+                context.view_layer.update()
+            if face:
+                body = _body_armature(character_armatures)
+                for part in character_armatures:
+                    if part != face and part != body:
+                        face_controls.bind_follower(face, part)
+                try:
+                    # Snapshot the post-body, pre-expression pose once.
+                    face_controls.load(context, face, char, self.expression)
+                    settings = getattr(face, face_controls.SETTINGS)
+                    settings.source_name = path.name
+                    if settings.expression != self.expression:
+                        face_warning = _report("This file has no Custom 3. Using Natural.")
+                except (ValueError, OSError, KeyError, aqm.AqmError) as error:
+                    face_warning = str(error)
+                    context.view_layer.update()
+                    face_controls.sync_followers(context, face)
 
+        if face and not getattr(face, face_controls.SETTINGS).loaded:
+            # Preserve the independent UV options when proportions are off.
+            iris = face_shape.slider(char, "<expr>.irisSize", self.expression)
+            pupil = face_shape.slider(char, "<expr>.pupilShape", self.expression)
+            eye_size = _find_slider(char, "eyeSize")
+            if iris is not None or eye_size is not None or pupil is not None:
+                scale = _iris_uv_scale(iris or 0) * _iris_uv_scale(eye_size or 0)
+                for material in _eye_materials(materials):
+                    _scale_iris(material, scale, pupil or 0)
+
+        placement_issues: dict[str, list[int]] = {}
         if placed:
             self._place_accessories(
-                context, placed, character_armatures, data_path, missing
+                context, placed, character_armatures, data_path, placement_issues, face, bind_world
             )
 
         if self.game_normals:
@@ -1007,55 +1134,50 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
             )
             debug_print(f"Game normals on {added} meshes")
 
+        accessory_status = ""
+        if slots:
+            if self.include_accessories:
+                accessory_status = " " + _report("Accessories {value0}/{value1}.").format(
+                    value0=len(placed), value1=len(slots)
+                )
+            else:
+                accessory_status = " " + _report("Accessories skipped (option off).")
+
         if missing:
             shown = ", ".join(missing[:6])
             more = "..." if len(missing) > 6 else ""
-            self.report(
-                {"WARNING"},
-                f"Loaded {len(loaded)} parts; {len(missing)} not found"
-                f" ({shown}{more}).",
+            message = (
+                _report('Loaded {value0} parts; {value1} not found ({value2}{value3}).').format(value0=len(loaded),value1=len(missing),value2=shown,value3=more)
             )
         else:
-            self.report({"INFO"}, f"Loaded {len(loaded)} parts.")
+            message = _report('Loaded {value0} parts.').format(value0=len(loaded))
+
+        message += accessory_status
+        for problem, numbers in placement_issues.items():
+            slots_text = ", ".join(map(str, numbers))
+            message += " " + _report("Slots {value0} ({value1}).").format(
+                value0=slots_text, value1=problem
+            )
+        if face_warning:
+            message += " " + face_warning
+        level = "WARNING" if missing or placement_issues or face_warning else "INFO"
+        self.report({level}, message)
 
         return {"FINISHED"}
-
-    def _apply_face_shape(
-        self,
-        context,
-        char: charfile.CharacterFile,
-        expression: str = face_shape.DEFAULT_EXPRESSION,
-    ) -> None:
-        """Shape the face with its own sliders, after the body proportions.
-
-        It has to run after them because they reset every pose they touch,
-        and the head-part fit has to run again afterwards because reshaping
-        the face moves the mouth the teeth sit in.
-        """
-        face_id = _find_part_id(char, "faceTypePart")
-        if face_id <= 0:
-            return
-
-        summary = face_shape.apply(context, char, face_id, expression)
-        debug_print(
-            f"Face shape: posed {summary['bones']} bones"
-            f" on {summary['posed']} armatures"
-        )
-        if summary["posed"]:
-            self._attach_head_parts(context)
 
     def _import_accessories(
         self,
         context,
         db: objects.ObjectDatabase,
-        char: charfile.CharacterFile,
+        slots: list[accessories.Slot],
         data_path: Path,
         loaded: list[str],
         missing: list[str],
+        options: import_model.ImportOptions,
     ) -> list[accessories.Placed]:
         """Bring in each accessory slot's model, coloured as the slot chose."""
         placed: list[accessories.Placed] = []
-        for slot in accessories.read_slots(char):
+        for slot in slots:
             label = f"acc{slot.number}Part={slot.item_id}"
             item = next(iter(db.get_accessories(slot.item_id)), None)
             if item is None:
@@ -1064,7 +1186,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
 
             before = {obj.as_pointer() for obj in bpy.data.objects}
             import_model.import_object(
-                self, context, accessories.with_tint(item, slot), high_quality=True
+                self, context, accessories.with_tint(item, slot), high_quality=True, options=options
             )
             armature = next(
                 (
@@ -1096,7 +1218,9 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
         placed: list[accessories.Placed],
         character_armatures: list[bpy.types.Object],
         data_path: Path,
-        missing: list[str],
+        placement_issues: dict[str, list[int]],
+        face,
+        bind_world,
     ) -> None:
         """Hang the imported accessories on the posed character.
 
@@ -1108,18 +1232,18 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
         for accessory in placed:
             entry = cmx.get(accessory.item.id)
             problems = accessories.place(
-                context, accessory, entry.pairs if entry else (), character
+                context, accessory, entry.pairs if entry else (), character, bind_world
             )
+            if face and entry and any(name == "all" for name, _ in entry.pairs):
+                face_controls.bind_follower(face, accessory.armature, keep_offset=True)
             slot = accessory.slot
             debug_print(
                 f"Accessory {slot.number} ({slot.item_id}) attach {slot.attach}"
                 f" pos {slot.position} rot {slot.rotation} scale {slot.scale}"
                 + (f": {', '.join(problems)}" if problems else "")
             )
-            missing.extend(
-                f"acc{slot.number}Part={slot.item_id} ({problem})"
-                for problem in problems
-            )
+            for problem in problems:
+                placement_issues.setdefault(problem, []).append(slot.number)
 
     def _apply_muscularity(self, context, char: charfile.CharacterFile) -> None:
         """Set the scene's muscle blend to the character's muscle mass.
@@ -1139,7 +1263,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
         except (AttributeError, TypeError):
             debug_print("Could not set scene muscularity")
 
-    def _apply_proportions(self, context, char: charfile.CharacterFile) -> None:
+    def _apply_proportions(self, context, char: charfile.CharacterFile, armatures) -> None:
         """Pose every imported armature to the body-shape sliders.
 
         Each part keeps its own armature - body, head, hair, ears - and the
@@ -1155,7 +1279,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
             return
 
         posed = 0
-        for obj in context.scene.objects:
+        for obj in armatures:
             if obj.type != "ARMATURE":
                 continue
             summary = import_fnp.apply_proportions(obj, result["bones"])
@@ -1164,9 +1288,9 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
                 debug_print(f"Posed {obj.name} ({summary['applied']} bones)")
 
         debug_print(f"Applied proportions to {posed} armatures")
-        self._attach_head_parts(context)
+        self._attach_head_parts(context, armatures)
 
-    def _attach_head_parts(self, context) -> None:
+    def _attach_head_parts(self, context, armatures) -> None:
         """Move each head part's armature onto the posed body's head bone.
 
         Every part imports as its own armature, parked where the model was
@@ -1180,7 +1304,7 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
 
         body = None
         parts = []
-        for obj in context.scene.objects:
+        for obj in armatures:
             if obj.type != "ARMATURE":
                 continue
             bases = {b.name.split("#")[0] for b in obj.pose.bones}
@@ -1224,7 +1348,6 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
 
         debug_print(f"Attached {moved} head parts to {head.name}")
         self._follow_body_proxies(context, body, parts)
-        self._follow_face_bones(context, parts)
 
     def _follow_body_proxies(self, context, body, parts_armatures) -> None:
         """Put each part's stand-in body bones exactly where the body's are.
@@ -1245,46 +1368,8 @@ class PSO2_OT_ImportCharacter(  # type: ignore https://github.com/nutti/fake-bpy
                 source = body.pose.bones.get(pose_bone.name)
                 if source is None:
                     continue
-                # Refresh before each write, as with _follow_face_bones.
+                # Refresh before each write, so parent transforms are current.
                 context.view_layer.update()
                 pose_bone.matrix = (
                     obj.matrix_world.inverted() @ body.matrix_world @ source.matrix
-                )
-
-    def _follow_face_bones(self, context, parts_armatures) -> None:
-        """Copy the face's posed bone matrices onto the parts' shared bones.
-
-        A part rig is a cut-down copy of the face's chain - the teeth carry
-        the mouth bones but not the morph-driver bones between them and the
-        head - so a scale the proportion pass puts on those drivers moves
-        the face's mouth and not the teeth, and the teeth poke out of the
-        closed lips. Matching bones by their counter-stripped names and
-        copying the posed matrix keeps the parts inside the face the way
-        the game's single skeleton does.
-        """
-        face = next(
-            (o for o in parts_armatures if "_rhd_" in o.name),
-            None,
-        )
-        if face is None:
-            return
-
-        face_by_base: dict[str, bpy.types.PoseBone] = {}
-        for pose_bone in face.pose.bones:
-            key = pose_bone.name.split("#")[0].rstrip("0123456789")
-            face_by_base.setdefault(key, pose_bone)
-
-        for obj in parts_armatures:
-            if obj is face:
-                continue
-            for pose_bone in obj.pose.bones:
-                key = pose_bone.name.split("#")[0].rstrip("0123456789")
-                source = face_by_base.get(key)
-                if source is None:
-                    continue
-                # Writing consecutive pose matrices without an update in
-                # between reads stale parents, so refresh before each one.
-                context.view_layer.update()
-                pose_bone.matrix = (
-                    obj.matrix_world.inverted() @ face.matrix_world @ source.matrix
                 )

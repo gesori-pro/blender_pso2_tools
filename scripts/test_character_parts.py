@@ -25,8 +25,11 @@ if deps := os.getenv("PSO2_TEST_DEPENDENCIES"):
     sys.path.append(deps)
 bpy.ops.preferences.addon_enable(module="pso2_tools")
 
-from pso2_tools import charfile, import_character, import_model, objects  # noqa: E402
+from pso2_tools import (  # noqa: E402
+    charfile, cloth_auto, import_character, import_model, live_skinning, material, objects, shaders,
+)
 from pso2_tools.preferences import get_preferences  # noqa: E402
+from pso2_tools.shaders import bodypaint  # noqa: E402
 
 checks = []
 
@@ -81,6 +84,67 @@ def body(object_type, item_id, file_name):
         file=objects.CmxFileName(file_name),
     )
 
+
+models = [SimpleNamespace(name=name) for name in (
+    "pl_rhr_100840_l2.aqp", "pl_rhr_100840.aqp", "pl_rhr_100840_l3.aqp", "other_l2.aqp",
+)]
+source = SimpleNamespace(glob=lambda pattern: models if pattern == "*.aqp" else [])
+check("standalone keeps all LODs", import_model.collect_model_files([source]).model_files == models)
+check(
+    "character skips only LODs with a matching full model",
+    import_model.collect_model_files([source], character=True).model_files == [models[1], models[3]],
+)
+
+rig = bpy.data.objects.new("Reused address", bpy.data.armatures.new("Reused address"))
+driver = SimpleNamespace(evaluate=lambda *args: None)
+live_skinning._CLOTH_DRIVERS[rig.as_pointer()] = driver
+check("new rig ignores stale driver", cloth_auto.ensure_driver(rig, None, {}) is None)
+rig[live_skinning.MODE] = "NATIVE_INPUTS"
+live_skinning.set_cloth_driver(rig, driver)
+check("explicit driver retained", cloth_auto.ensure_driver(rig, None, {}) is driver)
+live_skinning.set_cloth_driver(rig, None)
+bpy.data.objects.remove(rig)
+
+
+def part_rig(name, owner, root):
+    props = {live_skinning.CHARACTER: owner, live_skinning.SOURCE: "test"}
+    return SimpleNamespace(
+        type="ARMATURE", name=name, users_collection=(), get=props.get,
+        pose=SimpleNamespace(bones=[SimpleNamespace(name=root)]),
+    )
+
+
+hair = part_rig("hair", "B", "head")
+first_body = part_rig("a", "A", "body_root")
+own_body = part_rig("b", "B", "body_root")
+ears = part_rig("ears", "B", "ear")
+scene = SimpleNamespace(objects=[first_body, own_body, hair, ears])
+check("hair collides with its own body", cloth_auto.find_body_rig(hair, scene) == own_body)
+check("only sibling parts from the same character", cloth_auto.sibling_rigs(hair, own_body, scene) == [ears])
+scene.objects.remove(own_body)
+check("head-only import ignores unrelated bodies", cloth_auto.find_body_rig(hair, scene) is None)
+check("standalone lookup preserved", cloth_auto.find_body_rig(part_rig("old", None, "head"), scene) == first_body)
+
+for value, factor in ((-127, 0), (-5, 0.95), (0, 1), (30, 1.3), (127, 2)):
+    brow = bpy.data.materials.new("eyebrow")
+    shader = material.Material(shaders=["1108", "1108"], blend_type="blendalpha")
+    data = shaders.types.ShaderData(shader, material.MaterialTextures())
+    shaders.build_material(bpy.context, brow, data)
+    tree = brow.node_tree
+    alpha = tree.nodes["Diffuse"].outputs["Alpha"]
+    targets = {link.to_socket for link in alpha.links}
+    layers = bodypaint.CharacterLayers(eyebrow_density=value)
+    bodypaint.apply_surface(tree, layers, "1108")
+    density = tree.nodes.get("Eyebrow Density")
+    if value:
+        check(f"eyebrow {value} multiplier", density and density.use_clamp
+              and abs(density.inputs[1].default_value - factor) < 1e-6)
+        check("brow alpha source", density.inputs[0].links[0].from_socket == alpha)
+        alpha = density.outputs[0]
+    else:
+        check("zero density leaves original shader", density is None)
+    check("brow keeps transparency links", targets and {link.to_socket for link in alpha.links} == targets)
+    bpy.data.materials.remove(brow)
 
 con = connect()
 con.executescript(
@@ -154,12 +218,21 @@ for version in range(10, 17):
     char = character(version)
     original = bytes(char.body)
     requested = list(selections(char, True))
-    check(f"V{version}: reported slots omit empty costume", len(requested) == 2)
     check(
-        f"V{version}: both variants resolve without missing parts",
-        all(
-            lookup(db, getter, part_id) is not None for _, getter, part_id in requested
-        ),
+        f"V{version}: only basewear needs a model",
+        requested == [("basewearPart", "get_basewear", 219421)]
+        and lookup(db, "get_basewear", 219421).id == 219420,
+    )
+    # Innerwear now loads through the per-character texture layers.
+    image = SimpleNamespace(size=(8, 8), use_fake_user=False)
+    loaded, missing = [], []
+    with patch.object(import_model, "_import_images_from_object", return_value=[image]) as read:
+        layers = import_character._character_layers(char, db, None, True, loaded, missing)
+    check(
+        f"V{version}: innerwear variant resolves once as a layer",
+        read.call_count == 1 and read.call_args.args[0].id == 200060
+        and layers.innerwear == [image] and loaded == ["innerwearPart=200061"]
+        and not missing,
     )
     check(
         f"V{version}: lookup leaves character unchanged", bytes(char.body) == original

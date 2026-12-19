@@ -1,3 +1,5 @@
+
+from .translations import iface as _iface
 import math
 import sys
 import time
@@ -40,28 +42,28 @@ class ModelMetadata:
 
 @classes.register
 class FloatItem(bpy.types.PropertyGroup):
-    name: bpy.props.StringProperty(name="Name")
-    value: bpy.props.FloatProperty(name="Value")
+    name: bpy.props.StringProperty(name="Name", translation_context="PSO2Tools")
+    value: bpy.props.FloatProperty(name="Value", translation_context="PSO2Tools")
 
 
 @classes.register
 class IntItem(bpy.types.PropertyGroup):
-    name: bpy.props.StringProperty(name="Name")
-    value: bpy.props.IntProperty(name="Value")
+    name: bpy.props.StringProperty(name="Name", translation_context="PSO2Tools")
+    value: bpy.props.IntProperty(name="Value", translation_context="PSO2Tools")
 
     INVALID = sys.maxsize
 
 
 @classes.register
 class StringItem(bpy.types.PropertyGroup):
-    name: bpy.props.StringProperty(name="Name")
-    value: bpy.props.StringProperty(name="Value")
+    name: bpy.props.StringProperty(name="Name", translation_context="PSO2Tools")
+    value: bpy.props.StringProperty(name="Value", translation_context="PSO2Tools")
 
 
 @classes.register
 class FileNameItem(bpy.types.PropertyGroup):
-    name: bpy.props.StringProperty(name="Name")
-    value: bpy.props.StringProperty(name="File Name")
+    name: bpy.props.StringProperty(name="Name", translation_context="PSO2Tools")
+    value: bpy.props.StringProperty(name="File Name", translation_context="PSO2Tools")
 
     def to_file_name(self):
         return objects.CmxFileName(self.value)
@@ -69,11 +71,11 @@ class FileNameItem(bpy.types.PropertyGroup):
 
 @classes.register
 class ColorMapItem(bpy.types.PropertyGroup):
-    name: bpy.props.StringProperty(name="Name")
-    red: bpy.props.IntProperty(name="Red Channel")
-    green: bpy.props.IntProperty(name="Green Channel")
-    blue: bpy.props.IntProperty(name="Blue Channel")
-    alpha: bpy.props.IntProperty(name="Alpha Channel")
+    name: bpy.props.StringProperty(name="Name", translation_context="PSO2Tools")
+    red: bpy.props.IntProperty(name="Red Channel", translation_context="PSO2Tools")
+    green: bpy.props.IntProperty(name="Green Channel", translation_context="PSO2Tools")
+    blue: bpy.props.IntProperty(name="Blue Channel", translation_context="PSO2Tools")
+    alpha: bpy.props.IntProperty(name="Alpha Channel", translation_context="PSO2Tools")
 
     def to_color_map(self):
         return objects.CmxColorMapping(
@@ -129,12 +131,12 @@ class ListItem(bpy.types.PropertyGroup):
             (str(objects.ObjectType.SKIN), "Skin", "Skin"),
             (str(objects.ObjectType.STICKER), "Sticker", "Sticker"),
             (str(objects.ObjectType.TEETH), "Teeth", "Teeth"),
-        ],
+        ], translation_context="PSO2Tools",
     )
-    name_en: bpy.props.StringProperty(name="English Name")
-    name_jp: bpy.props.StringProperty(name="Japanese Name")
-    object_id: bpy.props.IntProperty(name="ID")
-    adjusted_id: bpy.props.IntProperty(name="Adjusted ID")
+    name_en: bpy.props.StringProperty(name="English Name", translation_context="PSO2Tools")
+    name_jp: bpy.props.StringProperty(name="Japanese Name", translation_context="PSO2Tools")
+    object_id: bpy.props.IntProperty(name="ID", translation_context="PSO2Tools")
+    adjusted_id: bpy.props.IntProperty(name="Adjusted ID", translation_context="PSO2Tools")
 
     files: bpy.props.CollectionProperty(type=FileNameItem)
     float_fields: bpy.props.CollectionProperty(type=FloatItem)
@@ -143,7 +145,7 @@ class ListItem(bpy.types.PropertyGroup):
     color_map_fields: bpy.props.CollectionProperty(type=ColorMapItem)
 
     # Extra metadata for sort
-    leg_length: bpy.props.FloatProperty(name="Leg Length")
+    leg_length: bpy.props.FloatProperty(name="Leg Length", translation_context="PSO2Tools")
 
     @property
     def item_name(self) -> str:
@@ -363,16 +365,16 @@ class PSO2_OT_ModelSearch(bpy.types.Operator, import_props.CommonImportProps):
             self.color_set_channel_1 = ""
             self.color_set_channel_2 = ""
 
-    models: bpy.props.CollectionProperty(name="Models", type=ListItem)
+    models: bpy.props.CollectionProperty(name="Models", type=ListItem, translation_context="PSO2Tools")
     models_index: bpy.props.IntProperty(
-        name="Selected Index", default=-1, update=_update_color_set_colors
+        name="Selected Index", default=-1, update=_update_color_set_colors, translation_context="PSO2Tools"
     )
-    model_file: bpy.props.EnumProperty(name="File", items=_get_selected_model_files)
+    model_file: bpy.props.EnumProperty(name="File", items=_get_selected_model_files, translation_context="PSO2Tools")
 
     color_set: bpy.props.EnumProperty(
         name="Color Set",
         items=_get_selected_model_colors,
-        update=_update_color_set_colors,
+        update=_update_color_set_colors, translation_context="PSO2Tools",
     )
     outer_color_1: color_property(ColorId.OUTER1, "Primary outerwear color")
     outer_color_2: color_property(ColorId.OUTER2, "Secondary outerwear color")
@@ -431,7 +433,7 @@ class PSO2_OT_ModelSearch(bpy.types.Operator, import_props.CommonImportProps):
 
             # Colors
             if colors := sorted(obj.get_colors()):
-                col.label(text="Colors", icon="COLOR")
+                col.label(text="Colors", icon="COLOR", text_ctxt="PSO2Tools")
 
                 if _object_has_color_sets(obj, context):
                     flow = col.grid_flow(columns=1, align=True)
@@ -456,18 +458,18 @@ class PSO2_OT_ModelSearch(bpy.types.Operator, import_props.CommonImportProps):
 
             # Metadata
             if meta.leg_length or meta.has_linked_inner or meta.has_linked_outer:
-                col.label(text="Metadata", icon="OBJECT_DATA")
+                col.label(text="Metadata", icon="OBJECT_DATA", text_ctxt="PSO2Tools")
 
                 if meta.leg_length:
-                    col.label(text=f"Leg length: {meta.leg_length:.3g}")
+                    col.label(text=_iface('Leg length: {value0:.3g}').format(value0=meta.leg_length))
 
                 grid = col.grid_flow(columns=2)
 
                 if meta.has_linked_inner:
-                    grid.label(text="Linked innerwear")
+                    grid.label(text="Linked innerwear", text_ctxt="PSO2Tools")
 
                 if meta.has_linked_outer:
-                    grid.label(text="Linked outerwear")
+                    grid.label(text="Linked outerwear", text_ctxt="PSO2Tools")
 
                 col.separator()
 
@@ -793,7 +795,7 @@ class PSO2_UL_ModelList(bpy.types.UIList):
         row.prop(preferences, "model_search_sort", expand=True, icon_only=True)
 
         row = layout.row(align=True)
-        row.label(text="Filters")
+        row.label(text="Filters", text_ctxt="PSO2Tools")
 
         flow = layout.column_flow(columns=3)
         subrow = flow.row(align=True)
@@ -832,7 +834,7 @@ class PSO2_UL_ModelList(bpy.types.UIList):
             row = layout.split(factor=0.5)
 
             row.label(text=item.item_name, icon=icon)
-            row.label(text=item.description)
+            row.label(text=item.description, text_ctxt="PSO2Tools")
 
             match preferences.model_search_sort:
                 case "LEG_LENGTH":

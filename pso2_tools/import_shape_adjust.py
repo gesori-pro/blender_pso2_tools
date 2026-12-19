@@ -8,6 +8,8 @@ is neutral and frame 1 carries scale/position/rotation deltas that apply
 on top of whatever pose the character already has - the same convention
 as the proportion motion's frame-1 base correction (SPEC §6-1-1, §6-11).
 """
+from .translations import report as _report
+
 
 from pathlib import Path
 
@@ -40,12 +42,12 @@ class PSO2_OT_ImportShapeAdjust(  # type: ignore https://github.com/nutti/fake-b
             " the character's proportions). Disable to reset the pose first"
             " and see the adjustment alone"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     ground_contact: bpy.props.BoolProperty(
         name="Ground Contact",
         description="Re-solve the body_root ground contact after applying",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     def draw(self, context):
@@ -63,8 +65,7 @@ class PSO2_OT_ImportShapeAdjust(  # type: ignore https://github.com/nutti/fake-b
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 
@@ -73,15 +74,14 @@ class PSO2_OT_ImportShapeAdjust(  # type: ignore https://github.com/nutti/fake-b
         try:
             motion = aqm.read_aqm(path)
         except (OSError, aqm.AqmError) as ex:
-            self.report({"ERROR"}, f"{path.name}: {ex}")
+            self.report({"ERROR"}, _report('{value0}: {value1}').format(value0=path.name,value1=ex))
             return {"CANCELLED"}
 
         deltas = extract_frame1_deltas(motion)
         if not deltas:
             self.report(
                 {"ERROR"},
-                f"{path.name}: no frame-1 adjustment data. This does not look"
-                " like a shape-adjust motion.",
+                _report('{value0}: no frame-1 adjustment data. This does not look like a shape-adjust motion.').format(value0=path.name),
             )
             return {"CANCELLED"}
 

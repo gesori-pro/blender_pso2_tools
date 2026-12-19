@@ -7,6 +7,8 @@ written by index (the bone's pso2_bone_id custom property), position and
 rotation as local-to-parent transforms and scale as absolute scale, which
 is what PSO2 expects (bones do not inherit scale).
 """
+from .translations import report as _report
+
 
 import re
 from math import radians
@@ -53,7 +55,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             ("SCENE", "Scene", "Export the scene frame range"),
             ("ACTION", "Action", "Export the active action's frame range"),
         ],
-        default="SCENE",
+        default="SCENE", translation_context="PSO2Tools",
     )
     player_anim: bpy.props.BoolProperty(
         name="Add __NodeTreeFlag__ Node",
@@ -61,7 +63,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             "Add the __NodeTreeFlag__ node used by official player"
             " animations. Emote mods generally work without it"
         ),
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
     drop_bone_scale: bpy.props.BoolProperty(
         name="Drop Bone Scale",
@@ -74,7 +76,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " animations is 1. Turned off automatically for a shape adjust,"
             " whose whole content is scale"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     ignore_applied_shape: bpy.props.BoolProperty(
         name="Ignore Body Shape",
@@ -87,7 +89,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " Channels the action drives are kept: those are the pose. Has no"
             " effect without a character file loaded"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     # Captured at invoke time: the file browser's context has no armature
@@ -99,7 +101,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " scene, export each one's half of a paired animation to its own"
             " file"
         ),
-        items=lambda self, context: import_aqm._target_armature_items(context),
+        items=lambda self, context: import_aqm._target_armature_items(context), translation_context="PSO2Tools",
     )
 
     shape_state: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -135,7 +137,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
             if armature is None or armature.type != "ARMATURE":
                 self.report(
                     {"ERROR"},
-                    f"Armature '{self.target_armature}' is no longer in the scene.",
+                    _report("Armature '{value0}' is no longer in the scene.").format(value0=self.target_armature),
                 )
                 return {"CANCELLED"}
         else:
@@ -143,8 +145,7 @@ class PSO2_OT_ExportAqm(  # type: ignore https://github.com/nutti/fake-bpy-modul
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 

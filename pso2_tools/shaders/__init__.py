@@ -31,6 +31,13 @@ def build_material(
     _update_material_settings(material, data)
     if cls and cls.render_method:
         material.surface_render_method = cls.render_method
+    from .. import transparency
+
+    material[transparency.SOURCE_BLEND] = data.material.blend_type
+    material[transparency.SOURCE_FACTORS] = (
+        data.material.source_alpha, data.material.dest_alpha)
+    transparency.connect(material)
+    transparency.apply_render_method(material)
 
 
 def _update_material_settings(material: bpy.types.Material, data: types.ShaderData):

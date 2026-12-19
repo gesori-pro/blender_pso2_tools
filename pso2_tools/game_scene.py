@@ -8,6 +8,8 @@ ambient is in the materials, and the sun's shadows are read back from what
 EEVEE's lights do to a plain diffuse surface), and the game's glare and tone
 curve in the compositor. The defaults are the character creator's.
 """
+from .translations import report as _report
+
 
 import math
 
@@ -265,12 +267,12 @@ class PSO2_OT_SetupGameLighting(bpy.types.Operator):
             " ambient light. Leave empty for a neutral grey"
         ),
         subtype="FILE_PATH",
-        default="",
+        default="", translation_context="PSO2Tools",
     )
     tone_map: bpy.props.BoolProperty(
         name="Game Tone Curve",
         description="Replace the compositor with the game's tone curve",
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
 
     def execute(self, context) -> OperatorResult:
@@ -290,9 +292,8 @@ class PSO2_OT_SetupGameLighting(bpy.types.Operator):
         if scene.camera is None:
             self.report(
                 {"WARNING"},
-                "No scene camera: hair noise assumes the character creator's"
-                " camera until this is run again with one",
+                _report("No scene camera: hair noise assumes the character creator's camera until this is run again with one"),
             )
         else:
-            self.report({"INFO"}, f"Game lighting set up with {sun.name}")
+            self.report({"INFO"}, _report('Game lighting set up with {value0}').format(value0=sun.name))
         return {"FINISHED"}

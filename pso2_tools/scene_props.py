@@ -60,7 +60,7 @@ def _add_scene_properties():
     setattr(
         bpy.types.Scene,
         HIDE_INNERWEAR,
-        bpy.props.BoolProperty(name="Hide Innerwear", default=False),
+        bpy.props.BoolProperty(name="Hide Innerwear", default=False, translation_context="PSO2Tools"),
     )
 
     setattr(
@@ -71,7 +71,7 @@ def _add_scene_properties():
             min=0,
             max=1,
             default=preferences.default_muscularity,
-            subtype="FACTOR",
+            subtype="FACTOR", translation_context="PSO2Tools",
         ),
     )
 
@@ -87,7 +87,7 @@ def _add_scene_properties():
             min=0,
             max=1,
             default=0,
-            subtype="FACTOR",
+            subtype="FACTOR", translation_context="PSO2Tools",
         ),
     )
     setattr(
@@ -98,7 +98,7 @@ def _add_scene_properties():
             description="Towards the sun; driven by the PSO2 Sun object",
             size=3,
             subtype="DIRECTION",
-            default=CREATOR_LIGHT_DIRECTION,
+            default=CREATOR_LIGHT_DIRECTION, translation_context="PSO2Tools",
         ),
     )
     setattr(
@@ -108,7 +108,7 @@ def _add_scene_properties():
             name="Sun Strength",
             description="The sun's strength; driven by the PSO2 Sun object",
             min=0,
-            default=CREATOR_LIGHT_STRENGTH,
+            default=CREATOR_LIGHT_STRENGTH, translation_context="PSO2Tools",
         ),
     )
     setattr(
@@ -121,7 +121,7 @@ def _add_scene_properties():
                 " dimmer than 1 / (0.7 x this), and get a fill light of 0.3 of that"
             ),
             min=0.01,
-            default=CREATOR_EXPOSURE,
+            default=CREATOR_EXPOSURE, translation_context="PSO2Tools",
         ),
     )
     setattr(
@@ -133,7 +133,7 @@ def _add_scene_properties():
             size=3,
             subtype="COLOR",
             min=0,
-            default=CREATOR_ENVIRONMENT_COLOR,
+            default=CREATOR_ENVIRONMENT_COLOR, translation_context="PSO2Tools",
         ),
     )
     setattr(
@@ -146,7 +146,7 @@ def _add_scene_properties():
                 " characters only. 0 turns it off"
             ),
             min=0,
-            default=CREATOR_HEADLIGHT,
+            default=CREATOR_HEADLIGHT, translation_context="PSO2Tools",
         ),
     )
 
@@ -161,7 +161,7 @@ def _add_scene_properties():
                 default=getattr(preferences, channel.prop),
                 min=0,
                 max=1,
-                size=4,
+                size=4, translation_context="PSO2Tools",
             ),
         )
 
@@ -178,12 +178,15 @@ def _add_world_properties():
                 " Driven by the scene camera"
             ),
             min=0.01,
-            default=CREATOR_CAMERA_ZOOM,
+            default=CREATOR_CAMERA_ZOOM, translation_context="PSO2Tools",
         ),
     )
 
 
 def _add_material_properties():
+    from . import transparency
+
+    transparency.register_properties()
     setattr(
         bpy.types.Material,
         ALPHA_THRESHOLD,
@@ -192,7 +195,7 @@ def _add_material_properties():
             min=0,
             max=255,
             default=0,
-            subtype="FACTOR",
+            subtype="FACTOR", translation_context="PSO2Tools",
         ),
     )
 
@@ -230,6 +233,6 @@ def _add_object_properties():
                 _enum(parts.MeshId.HeadOrnament),
             ],
             get=_get_mesh_id,
-            set=_set_mesh_id,
+            set=_set_mesh_id, translation_context="PSO2Tools",
         ),
     )

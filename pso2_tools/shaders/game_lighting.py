@@ -39,6 +39,7 @@ from .. import classes, scene_props
 from . import builder, group
 
 ENVIRONMENT_IMAGE = "PSO2 Environment"
+FORWARD_ENVIRONMENT_PREFIX = "PSO2 Forward Environment Mip "
 
 
 class Val:
@@ -227,6 +228,40 @@ def environment(e: Expr, direction: Val, name: str = "Environment") -> Val:
     return Val(node.outputs["Color"], True)
 
 
+def forward_environment(e: Expr, direction: Val, roughness: Val) -> Val:
+    """1100's prefiltered cube lookup: mip = roughness**0.6 * 7.5.
+
+    Explicit mip panoramas can be supplied from a local capture. Without
+    them the ordinary scene environment is a fallback, not measured IBL.
+    Capture-derived images are deliberately not distributed with the add-on.
+    """
+    level = e.mul(e.pow(e.max(roughness, 1e-6), 0.6), 7.5)
+    result = e.const((0.0, 0.0, 0.0))
+    for mip in range(9):
+        node = e._node(bpy.types.ShaderNodeTexEnvironment)
+        node.label = f"Forward environment mip {mip}"
+        node.image = (bpy.data.images.get(FORWARD_ENVIRONMENT_PREFIX + str(mip))
+                      or bpy.data.images.get(ENVIRONMENT_IMAGE))
+        node.interpolation = "Linear"
+        e.tree.add_link(direction.socket, node.inputs["Vector"])
+        weight = e.max(e.sub(1.0, e.abs(e.sub(level, float(mip)))), 0.0)
+        result = e.add(result, e.mul(e.v(node.outputs["Color"]), weight))
+    return result
+
+
+def forward_specular(e, n, view, rough, f0, occlusion, shadow, intensity):
+    """1100 near-field cube BRDF, independent of source alpha."""
+    reflected = e.sub(e.mul(n, e.mul(e.dot(n, view), 2.0)), view)
+    cube = forward_environment(e, reflected, rough)
+    ndv = e.max(e.dot(n, view), 1e-3)
+    inverse_rough = e.sub(1.0, rough)
+    grazing = e.sub(e.max(e.splat(inverse_rough), f0), f0)
+    grazing = e.mul(grazing, e.min(e.pow(e.mul(inverse_rough, 2.0), 3.0), 1.0))
+    grazing = e.mul(grazing, e.exp2(e.mul(ndv, -8.65617)))
+    reflectance = e.min(e.add(e.mul(f0, e.pow(e.max(inverse_rough, 0.0), 0.15)), grazing), 0.99)
+    return e.mul(e.mul(e.mul(cube, reflectance), e.max(occlusion, shadow)), intensity)
+
+
 def scene_light(e: Expr):
     """Sun direction (towards the light), its colour with the character floor,
     the fill strength, the environment tint and the sun's raw strength."""
@@ -309,6 +344,7 @@ class ShaderNodePso2GameLight(group.ShaderNodeCustomGroup):
 
     # 2: the screen-space ambient occlusion
     tree_version = 2
+    forward = False
 
     def init(self, context):
         super().init(context)
@@ -333,6 +369,8 @@ class ShaderNodePso2GameLight(group.ShaderNodeCustomGroup):
         ):
             tree.new_input(socket_type, name)
         tree.new_output(bpy.types.NodeSocketColor, "Color")
+        if self.forward:
+            tree.new_input(bpy.types.NodeSocketFloat, "Indirect Specular").default_value = 1.0
 
         e = Expr(tree, -50, 20)
         albedo = e.v(gi.outputs["Albedo"])
@@ -347,7 +385,9 @@ class ShaderNodePso2GameLight(group.ShaderNodeCustomGroup):
         )
         # the sun, the ambient and the fill see both; the headlight only
         # the material's
-        occluded = e.mul(occlusion, screen)
+        # The 1100 forward shader reads the material AO, not the deferred
+        # pass's screen AO buffer. Keep the existing deferred path intact.
+        occluded = occlusion if self.forward else e.mul(occlusion, screen)
         scatter = e.v(gi.outputs["Scatter"])
         rim = e.f(gi.outputs["Rim"])
         n = e.normalize(e.v(gi.outputs["Normal"]))
@@ -444,10 +484,62 @@ class ShaderNodePso2GameLight(group.ShaderNodeCustomGroup):
         lamp_spec = e.mul(specular(view, ndl3_s), e.mul(lamp, occlusion))
         result = e.add(result, e.add(lamp_diffuse, lamp_spec))
 
+        if self.forward:
+            # From 1100_flg000000000040fe51.pso (demo draw 2557).
+            # This is separate from alpha: brighter reflected light can
+            # obscure the contrast of the unchanged background contribution.
+            ibl = forward_specular(e, n, view, rough, f0, occlusion, shadow,
+                                   e.f(gi.outputs["Indirect Specular"]))
+            result = e.add(result, ibl)
+
         # glow: what is not soft carries emission in the same channel
         glowing = e.sub(1.0, e.sat(e.mul(a, 1e5)))
         result = e.add(result, e.mul(scatter, glowing))
         tree.add_link(result.socket, go.inputs["Color"])
+
+
+@classes.register
+class ShaderNodePso2ShadowMap(group.ShaderNodeCustomGroup):
+    """1100 comparison shadow-map lookup, with explicitly supplied maps."""
+    bl_name = "ShaderNodePso2ShadowMap"
+    bl_label = "PSO2 1100 Shadow Maps"
+    bl_icon = "NONE"
+    tree_version = 1
+
+    def init(self, context):
+        super().init(context)
+        for name,value in (("Enabled",0.),("Receive",1.),("Cloud",1.),("Exposure",.84)):
+            self.inputs[name].default_value = value
+
+    def _build(self, node_tree):
+        from .shadow_sampling import build_shadow_group
+        build_shadow_group(node_tree)
+
+
+@classes.register
+class ShaderNodePso2ForwardLight(group.ShaderNodeCustomGroup):
+    """1100 forward lighting, including its environment specular term.
+
+    Near-character IBL is implemented. Far-distance cube desaturation,
+    atmospheric fog remain unsupported. Shadow maps can be supplied by the
+    explicit comparison-map node; rebuilding them is a separate operation.
+    """
+
+    bl_name = "ShaderNodePso2ForwardLight"
+    bl_label = "PSO2 1100 Forward Light"
+    bl_icon = "NONE"
+    tree_version = 1
+    forward = True
+
+    # Blender RNA nodes must be sibling registrations: inheriting an
+    # already-registered concrete node can replace its RNA Python binding.
+    _build = ShaderNodePso2GameLight._build
+
+    def init(self, context):
+        super().init(context)
+        self.inputs["AO"].default_value = 1.0
+        self.inputs["Shadow"].default_value = 1.0
+        self.inputs["Indirect Specular"].default_value = 1.0
 
 
 @classes.register

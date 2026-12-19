@@ -7,6 +7,28 @@ from pathlib import Path
 from . import datafile
 
 
+def managed_bytes(data):
+    """Copy a contiguous buffer into a byte[] without Python.NET boxing each byte."""
+    from System import Array, Byte
+
+    view = memoryview(data).cast("B")
+    result = Array.CreateInstance(Byte, len(view))
+    memoryview(result).cast("B")[:] = view
+    return result
+
+
+def load_archive(path: Path | str):
+    """Read the raw ICE groups without requesting write access to the source."""
+    from System.IO import FileAccess, FileMode, FileShare, FileStream
+    from Zamboni import IceFile as InternalIceFile
+
+    stream = FileStream(str(path), FileMode.Open, FileAccess.Read, FileShare.Read)
+    try:
+        return InternalIceFile.LoadIceFile(stream)
+    finally:
+        stream.Close()
+
+
 @dataclass
 class IceDataFile:
     name: str
@@ -27,19 +49,11 @@ class IceFile:
 
     @classmethod
     def load(cls, path: Path | str):
-        from System.IO import FileMode, FileStream
-        from Zamboni import IceFile as InternalIceFile
-
-        stream = FileStream(str(path), FileMode.Open)
-        try:
-            ice = InternalIceFile.LoadIceFile(stream)
-
-            group_one = [IceDataFile.from_byte_array(f) for f in ice.groupOneFiles]
-            group_two = [IceDataFile.from_byte_array(f) for f in ice.groupTwoFiles]
-
-            return IceFile(group_one, group_two)
-        finally:
-            stream.Close()
+        archive = load_archive(path)
+        return cls(
+            [IceDataFile.from_byte_array(f) for f in archive.groupOneFiles],
+            [IceDataFile.from_byte_array(f) for f in archive.groupTwoFiles],
+        )
 
     def __init__(
         self,

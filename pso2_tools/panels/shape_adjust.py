@@ -1,3 +1,4 @@
+from ..translations import iface as _iface
 import bpy
 
 from .. import bake_rest, classes, import_aqm, import_fnp, shape_sliders
@@ -28,12 +29,12 @@ class PSO2ShapeAdjustPanel(bpy.types.Panel):
         layout.use_property_decorate = False
 
         header, body = layout.panel("pso2_shape_help", default_closed=True)
-        header.label(text="How This Works", icon="INFO")
+        header.label(text="How This Works", icon="INFO", text_ctxt="PSO2Tools")
         if body:
             column = body.column(align=True)
             for line in bake_rest.WORKFLOW_HELP:
                 if line:
-                    column.label(text=line)
+                    column.label(text=line, text_ctxt="PSO2Tools")
                 else:
                     column.separator()
 
@@ -42,16 +43,16 @@ class PSO2ShapeAdjustPanel(bpy.types.Panel):
 
         row = layout.row(align=True)
         row.operator(
-            shape_sliders.PSO2_OT_ShapeSlidersFromAqm.bl_idname, text="Load AQM"
+            shape_sliders.PSO2_OT_ShapeSlidersFromAqm.bl_idname, text="Load AQM", text_ctxt="PSO2Tools"
         )
         row.operator(
-            shape_sliders.PSO2_OT_ExportShapeAdjust.bl_idname, text="Export AQM"
+            shape_sliders.PSO2_OT_ExportShapeAdjust.bl_idname, text="Export AQM", text_ctxt="PSO2Tools"
         )
 
         row = layout.row(align=True)
-        row.operator(shape_sliders.PSO2_OT_ShapeSlidersReset.bl_idname, text="Reset")
+        row.operator(shape_sliders.PSO2_OT_ShapeSlidersReset.bl_idname, text="Reset", text_ctxt="PSO2Tools")
         row.operator(
-            shape_sliders.PSO2_OT_ShapeSlidersFreeze.bl_idname, text="Freeze Current"
+            shape_sliders.PSO2_OT_ShapeSlidersFreeze.bl_idname, text="Freeze Current", text_ctxt="PSO2Tools"
         )
 
         layout.operator(
@@ -71,7 +72,7 @@ class PSO2ShapeAdjustPanel(bpy.types.Panel):
             header, body = layout.panel(
                 f"pso2_shape_{group.key}", default_closed=index > 0
             )
-            header.label(text=f"{group.label}  ({', '.join(group.bones)})")
+            header.label(text=f"{_iface(group.label)}  ({', '.join(group.bones)})")
             if not body:
                 continue
 

@@ -22,6 +22,8 @@ bone array (SPEC §6-5, §6-9):
   * No proportion value on body_root: its runtime scale is ground-contact
     normalization, solved here by bisection instead.
 """
+from .translations import report as _report
+
 
 from pathlib import Path
 
@@ -68,7 +70,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " characters in the scene, load each character file onto its own"
             " armature"
         ),
-        items=lambda self, context: import_aqm._target_armature_items(context),
+        items=lambda self, context: import_aqm._target_armature_items(context), translation_context="PSO2Tools",
     )
 
     ground_contact: bpy.props.BoolProperty(
@@ -78,7 +80,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " game's ground-contact normalization. Only moves the body; the"
             " character's size is unaffected"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     outfit_adjust: bpy.props.BoolProperty(
         name="Outfit Shape Adjust",
@@ -87,7 +89,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " on top of the sliders, routed from the file's costumePart."
             " Most outfits don't have one, in which case this does nothing"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     import_colors: bpy.props.BoolProperty(
         name="Import Colors",
@@ -96,7 +98,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
             " file. Materials pick these up when a model is imported, so"
             " re-import the model to see them on an existing one"
         ),
-        default=True,
+        default=True, translation_context="PSO2Tools",
     )
     set_muscularity: bpy.props.BoolProperty(
         name="Set Muscularity",
@@ -104,7 +106,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
             "Set the scene muscularity (skin texture mix) from the file's"
             " muscleMass value. The scale factor is unverified (SPEC §9-2)"
         ),
-        default=False,
+        default=False, translation_context="PSO2Tools",
     )
 
     def draw(self, context):
@@ -126,8 +128,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
             if armature is None or armature.type != "ARMATURE":
                 self.report(
                     {"ERROR"},
-                    f"Armature '{self.target_armature}' is no longer in the"
-                    " scene.",
+                    _report("Armature '{value0}' is no longer in the scene.").format(value0=self.target_armature),
                 )
                 return {"CANCELLED"}
         else:
@@ -135,8 +136,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 
@@ -145,13 +145,13 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
         try:
             char = charfile.CharacterFile.load(path)
         except (OSError, ValueError, KeyError) as ex:
-            self.report({"ERROR"}, f"{path.name}: {ex}")
+            self.report({"ERROR"}, _report('{value0}: {value1}').format(value0=path.name,value1=ex))
             return {"CANCELLED"}
 
         try:
             result = proportions.compute(char, apply_outfit_adjust=self.outfit_adjust)
         except (OSError, KeyError, ValueError) as ex:
-            self.report({"ERROR"}, f"Could not compute proportions: {ex}")
+            self.report({"ERROR"}, _report('Could not compute proportions: {value0}').format(value0=ex))
             return {"CANCELLED"}
 
         summary = apply_proportions(armature, result["bones"])
@@ -163,11 +163,7 @@ class PSO2_OT_ImportFnp(  # type: ignore https://github.com/nutti/fake-bpy-modul
         if summary["applied"] == 0:
             self.report(
                 {"ERROR"},
-                f"{path.name}: no bones matched. Bones need either their"
-                " pso2_bone_id properties or plain PSO2 names such as"
-                " l_thigh_alt. A rig from Aqua Toolset keeps the ids in the"
-                " names, like (52)l_thigh_alt - run 'PSO2 bone IDs to"
-                " properties' on it first (Edit Mode > Armature > Names).",
+                _report("{value0}: no bones matched. Bones need either their pso2_bone_id properties or plain PSO2 names such as l_thigh_alt. A rig from Aqua Toolset keeps the ids in the names, like (52)l_thigh_alt - run 'PSO2 bone IDs to properties' on it first (Edit Mode > Armature > Names).").format(value0=path.name),
             )
             return {"CANCELLED"}
 
@@ -331,23 +327,21 @@ class PSO2_OT_UnloadCharacterFile(bpy.types.Operator):
         if armature is None:
             self.report(
                 {"ERROR"},
-                "No target armature. Select a PSO2 armature (or a model parented"
-                " to one) and try again.",
+                _report('No target armature. Select a PSO2 armature (or a model parented to one) and try again.'),
             )
             return {"CANCELLED"}
 
         if not has_model_pose(armature):
             self.report(
                 {"WARNING"},
-                "Nothing to unload: no character file has been applied to this"
-                " armature since it was imported.",
+                _report('Nothing to unload: no character file has been applied to this armature since it was imported.'),
             )
             return {"CANCELLED"}
 
         # Local import: shape_sliders imports this module at load time.
         from . import shape_sliders as sliders_mod
 
-        for prop in (sliders_mod.BODY_FNP_PROP, sliders_mod.BODY_SA_PROP):
+        for prop in sliders_mod.SHAPE_PROPS:
             if prop in armature:
                 del armature[prop]
 
@@ -367,7 +361,7 @@ class PSO2_OT_UnloadCharacterFile(bpy.types.Operator):
         if view_layer := getattr(context, "view_layer", None):
             view_layer.update()
 
-        self.report({"INFO"}, f"Unloaded the character file from {restored} bones")
+        self.report({"INFO"}, _report('Unloaded the character file from {value0} bones').format(value0=restored))
         return {"FINISHED"}
 
 
@@ -380,8 +374,19 @@ def _shape_sliders():
 
 def apply_proportions(armature: bpy.types.Object, bones: dict) -> dict:
     """Write computed proportion deltas (PSO2 axis order) into the pose."""
+    # Explicit per-rig provider: a motion's absolute neutral positions may
+    # replace edited AQN positions while its inverse bind remains edited.
+    # Parse before resetting the pose so an invalid provider is non-mutating.
+    neutral_path = armature.get("pso2_game_neutral_aqm")
+    neutral_motion = None
+    if neutral_path:
+        from . import aqm
+
+        neutral_motion = aqm.read_aqm(Path(neutral_path))
     store_model_pose(armature)
     reset_pose(armature)
+    if _shape_sliders().PART_FIG_PROP in armature:
+        del armature[_shape_sliders().PART_FIG_PROP]
     inherit = set_inherit_scale(armature)
 
     bones_by_id, bones_by_name = import_aqm._get_bone_maps(armature)
@@ -436,12 +441,27 @@ def apply_proportions(armature: bpy.types.Object, bones: dict) -> dict:
         d = delta["pos"]
         pose_bone.location = rest_rotation.inverted() @ Vector((d[1], d[0], -d[2]))
 
-        # The table carries a rotation for each slider too, but the game
-        # throws it away: reading the live skeleton out of a running demo,
-        # every bone's rotation is its rest rotation to three decimals,
-        # while this character's table asks for 11.2 degrees on each breast
-        # bone, 5.3 on spine2 and 1.8 on the neck. Applying it tilted the
-        # whole upper body away from what the game draws.
+        # Legacy rigs retain the previous scale/position-only behavior.
+        # The explicit game-pipeline mode below also handles parent-space
+        # proportion rotations, checked against captured final matrices.
+
+        # Capture-compared pipeline mode: proportion rotations are LEFT
+        # deltas in native parent coordinates, not SA's bone-local right
+        # deltas. Conjugate into this bone's location/rotation frame.
+        # Existing rigs retain their legacy behavior until explicitly enabled.
+        if armature.get("pso2_game_parent_rotation", False):
+            from mathutils import Matrix, Quaternion
+
+            correction = import_aqm.bone_correction(armature).to_3x3()
+            parent_correction = correction if bone.parent else Matrix.Identity(3)
+            q = delta.get("rotQuat", [0.0, 0.0, 0.0, 1.0])
+            parent_delta = Quaternion((q[3], q[0], q[1], q[2])).to_matrix()
+            local_delta = (
+                parent_correction.inverted() @ parent_delta @ parent_correction
+            ).to_quaternion()
+            pose_bone.rotation_quaternion = (
+                rest_rotation.inverted() @ local_delta @ rest_rotation
+            )
 
         # The pose was reset first, so what was just written IS the delta
         # from neutral. Recorded so motion import can keep the body
@@ -455,6 +475,10 @@ def apply_proportions(armature: bpy.types.Object, bones: dict) -> dict:
         applied += 1
 
     armature[_shape_sliders().BODY_FNP_PROP] = record
+    if neutral_motion is not None:
+        from . import bone_pipeline
+
+        bone_pipeline.apply_neutral_positions(armature, neutral_motion)
 
     bpy.context.view_layer.update()
 

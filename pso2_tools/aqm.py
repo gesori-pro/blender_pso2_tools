@@ -7,9 +7,8 @@ AquaMotion.cs) via pythonnet, rather than reimplementing the format here -
 that's the same code the rest of this add-on already loads for models, so
 there's one parser to keep in sync with the game instead of two.
 
-Motion variants, key data types and timing multipliers also come from AML.
-The Python dataclasses and Blender-specific shape-adjust detection remain
-adapters; format details are resolved lazily and cached where needed.
+AML also supplies motion variants, key data types and timing multipliers.
+Python retains the Blender adapters and shape-adjust detection.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ def _motion_constants():
 
 
 def __getattr__(name: str):
-    # Preserve the public constant names without loading CLR during add-on import.
+    # Keep callers' constant names without loading CLR during add-on import.
     if field_name := _VARIANT_FIELDS.get(name):
         return int(getattr(_motion_constants(), field_name))
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -64,7 +63,6 @@ def time_multiplier(data_type: int) -> int:
 
 
 def baked_timing_format(end_frame: int) -> tuple[int, int]:
-    # AML exposes the threshold and multiplier; the uint timing bit is wire format.
     flag = 0x80 if end_frame > _motion_constants().UshortThreshold else 0
     return time_multiplier(flag), flag
 
@@ -383,7 +381,7 @@ def _to_dotnet(motion: AqmMotion):
     return dotnet_motion
 
 
-# ---- Motion editing and Blender adaptation ------------------------------
+# ---- Plain-Python motion logic (none of this exists in AquaMotion) --------
 
 
 def is_shape_adjust_file(path: Path | str, motion: AqmMotion) -> bool:
@@ -401,7 +399,7 @@ def is_shape_adjust_file(path: Path | str, motion: AqmMotion) -> bool:
     return motion.is_shape_adjust
 
 
-def make_baked_timings(end_frame: int, multiplier: int = 0x10) -> list[int]:
+def make_baked_timings(end_frame: int, multiplier: int | None = None) -> list[int]:
     """Raw timings for one key per frame from 0 to end_frame.
 
     The first key is stored as 0x1 and the last has 0x2 added as a flag,
@@ -410,6 +408,8 @@ def make_baked_timings(end_frame: int, multiplier: int = 0x10) -> list[int]:
     if end_frame <= 0:
         return []
 
+    if multiplier is None:
+        multiplier, _ = baked_timing_format(end_frame)
     timings = [0x1]
     timings += [frame * multiplier for frame in range(1, end_frame)]
     timings.append(end_frame * multiplier + 0x2)

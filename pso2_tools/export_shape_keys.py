@@ -7,8 +7,8 @@ import bpy
 
 
 @contextmanager
-def applied(context: bpy.types.Context, objects: Iterable[bpy.types.Object]):
-    """Use the current shape-key mix without changing the editable mesh.
+def applied(context: bpy.types.Context, objects: Iterable[bpy.types.Object], *, use_mix=True):
+    """Use the mix or basis without changing the editable mesh.
 
     AQP stores vertices, not Blender shape keys. Leave modifiers on the
     object so FBX can still apply them after the mix, and keep object
@@ -44,9 +44,11 @@ def applied(context: bpy.types.Context, objects: Iterable[bpy.types.Object]):
             if obj.data != temporary:
                 raise RuntimeError(f"Could not prepare shape keys on '{obj.name}'")
 
-            mixed = obj.shape_key_add(name="Export Mix", from_mix=True)
-            coordinates = [0.0] * (len(mixed.data) * 3)
-            mixed.data.foreach_get("co", coordinates)
+            # Modifier evaluation would otherwise reapply keys even on a basis export.
+            key = (obj.shape_key_add(name="Export Mix", from_mix=True)
+                   if use_mix else temporary.shape_keys.reference_key)
+            coordinates = [0.0] * (len(key.data) * 3)
+            key.data.foreach_get("co", coordinates)
             obj.shape_key_clear()
             temporary.vertices.foreach_set("co", coordinates)
             temporary.update()

@@ -1,3 +1,5 @@
+
+from .translations import report as _report
 import json
 import os
 from collections.abc import Iterable
@@ -6,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypedDict, cast, get_type_hints
+from uuid import uuid4
 
 import bpy
 
@@ -27,6 +30,7 @@ from . import (
 )
 from .debug import debug_pprint, debug_print
 from .preferences import get_preferences
+from .shaders import bodypaint
 from .util import OperatorResult
 
 
@@ -55,8 +59,14 @@ class FbxImportOptions(TypedDict, total=False):
 
 
 class ImportOptions(FbxImportOptions, total=False):
+    character_id: str
+    embedded_lod: int
+    source_ice: Path
+    source_ice_sha256: str
     include_tangent_binormal: bool
     apply_shape_adjust: bool
+    preserve_ngs_weights: bool
+    automatic_cloth_physics: bool
     colors: dict[str, colors.Color]
 
 
@@ -66,6 +76,8 @@ def import_object(
     obj: objects.CmxObjectBase,
     high_quality=True,
     options: ImportOptions | None = None,
+    character_layers: bodypaint.CharacterLayers | None = None,
+    figure_files: dict | None = None,
 ):
     debug_print("Importing object:", obj.name)
 
@@ -86,6 +98,8 @@ def import_object(
         ice_files,
         high_quality=high_quality,
         options=options,
+        character_layers=character_layers,
+        figure_files=figure_files,
         **kwargs,
     )
 
@@ -113,11 +127,15 @@ def import_ice_file(
             if isinstance(obj, objects.CmxObjectWithFile):
                 high_quality = file_hash == obj.file.ex.hash
 
+    from . import model_ice
+
+    # Fingerprint the whole container once, even when it holds several AQP files.
+    digest = model_ice.digest(path)
     return _import_models(
         operator,
         context,
         [ice.IceFile.load(path)],
-        options=options,
+        options={**(options or {}), "source_ice": path.absolute(), "source_ice_sha256": digest},
         high_quality=high_quality,
         **kwargs,
     )
@@ -170,9 +188,11 @@ class ModelFiles:
     model_files: list[datafile.DataFile] = field(default_factory=list)
     node_files: list[datafile.DataFile] = field(default_factory=list)
     shape_files: list[datafile.DataFile] = field(default_factory=list)
+    figure_files: list[datafile.DataFile] = field(default_factory=list)
+    physics_files: list[datafile.DataFile] = field(default_factory=list)
 
 
-def collect_model_files(sources: Iterable[datafile.DataFileSource]):
+def collect_model_files(sources: Iterable[datafile.DataFileSource], *, character=False):
     result = ModelFiles()
 
     for source in sources:
@@ -184,6 +204,17 @@ def collect_model_files(sources: Iterable[datafile.DataFileSource]):
         # different body than the one on screen - measured at 3.7 cm across
         # the hips on one outfit, enough to sink a hand into the thigh.
         result.shape_files.extend(source.glob("*_sa.aqm"))
+        result.figure_files.extend(source.glob("*_fig.aqm"))
+        result.physics_files.extend(source.glob("*.fltd"))
+
+    if character:
+        # Some hair archives also ship two distance meshes without their own FIG.
+        names = {model.name for model in result.model_files}
+        result.model_files = [
+            model for model in result.model_files
+            if not (model.name.endswith(("_l2.aqp", "_l3.aqp"))
+                    and model.name.rsplit("_", 1)[0] + ".aqp" in names)
+        ]
 
     return result
 
@@ -198,11 +229,13 @@ def _import_models(
     color_map: colors.ColorMapping | None = None,
     uv_map: material.UVMapping | None = None,
     uv_map_2: material.UVMapping | None = None,
+    character_layers: bodypaint.CharacterLayers | None = None,
+    figure_files: dict | None = None,
 ) -> OperatorResult:
     debug_print(f"Import: {high_quality=} {use_t2_skin=} {color_map=}")
     debug_print(f"Options: {options=}")
 
-    files = collect_model_files(sources)
+    files = collect_model_files(sources, character=character_layers is not None)
 
     original_mat_keys = set(bpy.data.materials.keys())
     materials: list[material.Material] = []
@@ -211,6 +244,7 @@ def _import_models(
     # onto the body it belongs to and not onto whatever was imported last.
     armatures: dict[str, bpy.types.Object] = {}
 
+    batch = uuid4().hex
     for model in files.model_files:
         debug_print("Importing", model.name)
         name = model.name.removesuffix(".aqp")
@@ -218,25 +252,54 @@ def _import_models(
             (f for f in files.node_files if f.name.removesuffix(".aqn") == name), None
         )
 
+        previous_rigs = {obj.as_pointer() for obj in context.scene.objects if obj.type == "ARMATURE"}
         result, new_materials = _import_aqp(
             operator,
             context,
             model,
             aqn,
             options=options,
+            batch=batch,
         )
         if "FINISHED" not in result:
             return result
 
-        for obj in context.selected_objects or []:
-            if obj.type == "ARMATURE":
+        # Hidden armatures are no longer selected. Source identity must not
+        # depend on the preference that hides the rig after FBX import.
+        for obj in context.scene.objects:
+            if obj.type == "ARMATURE" and obj.as_pointer() not in previous_rigs:
                 armatures[name] = obj
                 break
 
         materials.extend(new_materials)
 
+    if figure_files is not None:
+        for figure in files.figure_files:
+            rig = armatures.get(figure.name.removesuffix("_fig.aqm"))
+            if rig is not None:
+                figure_files[rig] = figure
+
     if options is None or options.get("apply_shape_adjust", True):
         _apply_shape_adjust(operator, context, files.shape_files, armatures)
+
+    # Keep source FLTD on its own rig, then enable the supported scene-driven
+    # preview when requested. Live environment/frame parity remains unverified.
+    from . import cloth_assets
+    for physics in files.physics_files:
+        rig = armatures.get(physics.name.removesuffix(".fltd"))
+        if rig is not None:
+            payload = cloth_assets.attach_file(rig, physics.data, physics.name)
+            debug_print(f"Stored {physics.name}: initialization_decoded={payload['initialization_decoded']}")
+            if options is None or options.get("automatic_cloth_physics", True):
+                from . import cloth_auto
+                shape = next((f for f in files.shape_files
+                    if f.name == physics.name.removesuffix(".fltd") + "_sa.aqm"), None)
+                try:
+                    cloth_auto.enable(rig, context.scene, shape_data=(shape.data if shape
+                        and (options is None or options.get("apply_shape_adjust", True)) else None))
+                except (ValueError, KeyError, TypeError, IndexError, OSError, aqm.AqmError) as error:
+                    rig[cloth_auto.STATUS] = "Unavailable: " + str(error)
+                    operator.report({"WARNING"}, _report('FLTD physics was not enabled: {value0}').format(value0=error))
 
     new_mat_keys = set(bpy.data.materials.keys()).difference(original_mat_keys)
 
@@ -254,14 +317,22 @@ def _import_models(
 
     # Collect extra textures that are not part of the model but are used by it.
     if model_materials.has_skin_material:
-        model_materials.skin_textures = material.find_textures("rbd", "sk")
+        model_materials.skin_textures = (
+            character_layers.skin
+            if character_layers
+            else material.find_textures("rbd", "sk")
+        )
         if not model_materials.skin_textures:
             model_materials.skin_textures = _import_skin_textures(
                 context, high_quality, use_t2_skin
             )
 
         if not model_materials.has_linked_inner_textures:
-            model_materials.extra_textures.extend(material.find_textures("rbd", "iw"))
+            model_materials.extra_textures.extend(
+                character_layers.innerwear
+                if character_layers
+                else material.find_textures("rbd", "iw")
+            )
 
     if model_materials.has_eye_material:
         model_materials.extra_textures.extend(material.find_textures("rey"))
@@ -280,19 +351,23 @@ def _import_models(
     # already brought in. Only for model-less imports: an outfit that carries
     # linked innerwear dresses its own body when its materials are built, and
     # should not restyle every other body in the scene.
-    if not files.model_files and (
+    if character_layers is None and not files.model_files and (
         inner_count := material.update_innerwear_slots(model_materials.textures)
     ):
         operator.report(
-            {"INFO"}, f"Applied innerwear textures to {inner_count} materials"
+            {"INFO"}, _report('Applied innerwear textures to {value0} materials').format(value0=inner_count)
         )
     # Classic layering wear paints the body and inner layers into the same
     # material, so those textures have to come along; with no innerwear
     # chosen the blank set stands in, or the skin areas render black.
     if model_materials.has_classic_default_material:
-        model_materials.extra_textures.extend(material.find_textures("bd"))
+        if character_layers is None:
+            model_materials.extra_textures.extend(material.find_textures("bd"))
 
-        if inner := material.find_textures("iw"):
+        inner = (
+            character_layers.innerwear if character_layers else material.find_textures("iw")
+        )
+        if inner:
             model_materials.extra_textures.extend(inner)
         else:
             model_materials.extra_textures.extend(
@@ -313,7 +388,21 @@ def _import_models(
             uv_map=uv_map,
             uv_map_2=uv_map_2,
         )
-        shaders.build_material(context, bpy.data.materials[key], data)
+        target = bpy.data.materials[key]
+        shaders.build_material(context, target, data)
+        if character_layers and target.node_tree:
+            bodypaint.apply_surface(target.node_tree, character_layers, mat.shaders[-1])
+        if character_layers and target.node_tree and mat.special_type != "fc":
+            nodes = target.node_tree.nodes
+            if "pl_body_skin_diffuse.dds" in mat.textures and "Show Innerwear" in nodes:
+                bodypaint.apply(target.node_tree, character_layers)
+            elif "pl_body_diffuse.dds" in mat.textures and "Innerwear UV Rescale" in nodes:
+                bodypaint.apply(target.node_tree, character_layers, classic=True)
+
+        if material.skin_material_issues(bpy.data.materials[key]):
+            operator.report({"WARNING"}, _report(
+                'Skin material needs attention: {name}. Use Check Skin Materials.'
+            ).format(name=key))
 
         # The texture register list rides on the material so the exporter
         # can write the game's texture names back. The Blender node tree
@@ -321,6 +410,12 @@ def _import_models(
         # is none of the eye, eyelash or eyebrow textures.
         if mat.tsta_data:
             bpy.data.materials[key]["pso2_tsta"] = json.dumps(mat.tsta_data)
+
+    if uv_map is None and model_materials.has_skin_material:
+        from . import outfit_cutout
+
+        for rig in armatures.values():
+            outfit_cutout.apply(rig, model_materials)
 
     return {"FINISHED"}
 
@@ -349,7 +444,7 @@ def _apply_shape_adjust(
     try:
         motion = aqm.parse_aqm(shape.data)
     except aqm.AqmError as ex:
-        operator.report({"WARNING"}, f"{shape.name}: {ex}")
+        operator.report({"WARNING"}, _report('{value0}: {value1}').format(value0=shape.name,value1=ex))
         return
 
     loaded = shape_sliders.load_shape_adjust(context, motion, shape.name, armature)
@@ -481,6 +576,7 @@ def _import_aqp(
     aqp: Path | datafile.DataFile,
     aqn: Path | datafile.DataFile | None,
     options: ImportOptions | None = None,
+    batch: str | None = None,
 ) -> tuple[OperatorResult, list[material.Material]]:
     from AquaModelLibrary.Data.PSO2.Aqua import AquaNode, AquaPackage
     from System.Collections.Generic import List
@@ -494,28 +590,31 @@ def _import_aqp(
         aqp_data = aqp.data
         aqp_name = aqp.name
 
-    package = AquaPackage(aqp_data)
-    model = package.models[0]
+    package = AquaPackage(ice.managed_bytes(aqp_data))
+    level = options.get("embedded_lod", 1)
+    if not 1 <= level <= package.models.Count:
+        operator.report({"ERROR"}, _report("LOD {lod} is not available in {name}.").format(lod=level, name=aqp_name))
+        return {"CANCELLED"}, []
+    model = package.models[level - 1]
+
+    from . import model_source, static_aqp
+
+    static_part = static_aqp.is_build_part(model)
 
     # TODO: for linked outerwear, just get the material info from the model
     # but don't import the model.
 
     if aqn is not None:
         aqn_data = aqn.read_bytes() if isinstance(aqn, Path) else aqn.data
-        skeleton = AquaNode(aqn_data)
+        skeleton = AquaNode(ice.managed_bytes(aqn_data))
     else:
+        aqn_data = None
         skeleton = AquaNode.GenerateBasicAQN()
 
-    # AML handles the format threshold and returns unchanged for classic models.
+    # splitVSETPerMesh remaps shared control points in first-use order.
+    mapping = None if static_part else model_source.vertex_map(model)
     model.splitVSETPerMesh()
 
-    # FixHollowMatNaming names materials after the textures they use, and reads
-    # the MATE entry each mesh points at to do it. Models old enough to predate
-    # NGS can carry no MATE list at all while their meshes still hold a
-    # mateIndex of 0, and the library indexes that list without checking, so
-    # the call throws and takes the whole import with it. There is nothing to
-    # rename when the list is empty; the FBX exporter invents names from the
-    # texture registers either way.
     if _add_missing_material(model, Path(aqp_name).stem):
         debug_print("Synthesized a MATE entry for a model that shipped without one")
 
@@ -523,6 +622,21 @@ def _import_aqp(
 
     if filled := _fill_null_vertex_lists(model):
         debug_print(f"Filled {filled} null vertex list(s) on an old-format model")
+
+    from . import live_skinning
+    raw_skin = None
+    if options.get("preserve_ngs_weights", True):
+        try:
+            raw_skin = live_skinning.capture_source(model, skeleton)
+        except (ValueError, IndexError) as error:
+            operator.report({"WARNING"}, _report('NGS raw skin inputs unavailable: {value0}').format(value0=error))
+
+    if raw_skin and options.get("automatic_cloth_physics", True):
+        from . import cloth_auto
+        try:
+            raw_skin["native_template"] = cloth_auto.skeleton_template(skeleton, raw_skin)
+        except (ValueError, AttributeError, ImportError) as error:
+            raw_skin["native_template_error"] = str(error)
 
     if _use_native_import():
         result, bone_axes = _convert_native(
@@ -546,6 +660,8 @@ def _import_aqp(
     for obj in context.selected_objects:
         if obj.type == "ARMATURE":
             obj[scene_props.BONE_AXES] = bone_axes
+            if options.get("character_id"):
+                obj[live_skinning.CHARACTER] = options["character_id"]
             import_fnp.store_model_pose(obj)
 
     # Automatic Bone Orientation points every bone at its children, so
@@ -555,11 +671,17 @@ def _import_aqp(
     if bone_axes == "AUTO":
         operator.report(
             {"WARNING"},
-            "Imported with Automatic Bone Orientation. The bones no"
-            " longer match the game's skeleton, so a motion exported"
-            " from this armature will carry the wrong bone lengths."
-            " Re-import with that option off before posing.",
+            _report("Imported with Automatic Bone Orientation. The bones no longer match the game's skeleton, so a motion exported from this armature will carry the wrong bone lengths. Re-import with that option off before posing."),
         )
+
+    if raw_skin and raw_skin["meshes"]:
+        imported = list(context.selected_objects)
+        rig = next((obj for obj in imported if obj.type == "ARMATURE"), None)
+        if rig is not None:
+            try:
+                live_skinning.attach_source(rig, imported, raw_skin)
+            except (ValueError, KeyError, IndexError) as error:
+                operator.report({"WARNING"}, _report('NGS raw skinning was not enabled: {value0}').format(value0=error))
 
     if get_preferences(context).hide_armature:
         for obj in context.selected_objects:
@@ -568,6 +690,16 @@ def _import_aqp(
 
     for obj in context.selected_objects:
         debug_print(obj.type, obj.name)
+
+    if static_part:
+        static_aqp.capture(
+            operator, context, package, aqp_name, aqp_data, options.get("source_ice")
+        )
+    else:
+        model_source.capture(
+            operator, context, model, mapping, aqp_name, aqp_data, aqn_data, batch or uuid4().hex, level,
+            ice_path=options.get("source_ice"), ice_hash=options.get("source_ice_sha256"),
+        )
 
     # Python.NET hands the filled list back as a second return value; the
     # one passed in stays empty.
@@ -592,7 +724,8 @@ def _import_aqp(
 
     from . import stage_model
 
-    stage_model.remember(aqp_data, context.selected_objects)
+    if not static_part and level == 1 and model.meshList.Count and model.meshList[0].flags == 9:
+        stage_model.remember(aqp_data, context.selected_objects)
     return {"FINISHED"}, materials
 
 
@@ -898,8 +1031,6 @@ _BONE_AXIS_DEFAULTS: FbxImportOptions = {
     "primary_bone_axis": "X",
     "secondary_bone_axis": "Y",
 }
-
-
 def _get_uv_map_2(obj: objects.CmxBodyObject):
     if obj.is_ngs:
         return None

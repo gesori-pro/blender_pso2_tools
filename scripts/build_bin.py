@@ -220,6 +220,9 @@ def build_windows(args):
                     "-p:Configuration=Release",
                 ]
             )
+        physics = ROOT / "dotnet/Pso2Tools.PhysicsMath"
+        subprocess.check_call(["dotnet", "build", physics, "-c", config])
+        shutil.copy2(physics / "bin" / config / "net9.0/Pso2Tools.PhysicsMath.dll", stage)
         finish_bin(stage, args.debug, "win-x64")
 
 

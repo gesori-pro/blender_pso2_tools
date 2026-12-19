@@ -5,11 +5,8 @@ from types import ModuleType
 
 def _reload(base_name: str, module: ModuleType, reloaded: dict[str, ModuleType]):
     for name in dir(module):
-        if (
-            (attr := getattr(module, name))
-            and isinstance(attr, ModuleType)
-            and attr.__name__.startswith(base_name)
-        ):
+        attr = getattr(module, name)
+        if isinstance(attr, ModuleType) and attr.__name__.startswith(base_name):
             if attr.__name__ not in reloaded:
                 _reload(base_name, attr, reloaded)
 
